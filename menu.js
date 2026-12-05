@@ -225,3 +225,71 @@ menus.Edit.forEach(item => {
   const action = item[1];
   item[1] = () => { showText(box()); action(); };
 });
+// Prime, PrimeQ and Table
+const isPrime = n => {
+  if (!Number.isInteger(n) || n < 2) return false;
+  for (let d = 2; d * d <= n; d++) if (n % d === 0) return false;
+  return true;
+};
+M.PrimeQ = n => ({ symbol: isPrime(n) ? "True" : "False" });
+M.Prime = n => {
+  if (!Number.isInteger(n) || n < 1 || n > 100000) throw new Error("Prime needs a whole number from 1 to 100000");
+  let k = 1;
+  for (let found = 0; found < n; ) if (isPrime(++k)) found++;
+  return k;
+};
+
+// split tokens at the top-level commas
+function splitArgs(tokens) {
+  const parts = [[]];
+  let depth = 0;
+  tokens.forEach(t => {
+    if ("([{".includes(t.v)) depth++;
+    if (")]}".includes(t.v)) depth--;
+    if (t.v === "," && depth === 0) parts.push([]);
+    else parts[parts.length - 1].push({ v: t.v, newLine: false });
+  });
+  return parts;
+}
+
+function makeTable(body, range) {
+  const bad = new Error("Use: Table[expression, {n, 1, 10}]");
+  if (!range.length || range[0].v !== "{" || range[range.length - 1].v !== "}") throw bad;
+  const [name, ...rest] = splitArgs(range.slice(1, -1));
+  const limits = rest.map(part => run(part)[0]);
+  if (!name[0] || !limits.length || !limits.every(Number.isFinite)) throw bad;
+  const [from, to, step = 1] = limits.length === 1 ? [1, limits[0]] : limits;
+  if (step === 0 || (to - from) / step > 1000) throw new Error("Table is too long");
+  const n = name[0].v, had = Object.hasOwn(vars, n), old = vars[n], list = [];
+  try {
+    for (let k = from; step > 0 ? k <= to : k >= to; k += step) {
+      vars[n] = k;
+      list.push(run(body.slice())[0]);
+    }
+  } finally {
+    if (had) vars[n] = old; else delete vars[n];
+  }
+  return list;
+}
+
+let tableId = 0;
+const runPlain = run;
+run = tokens => {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].v !== "Table" || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    let depth = 1, j = i + 2;
+    for (; j < tokens.length; j++) {
+      if (tokens[j].v === "[") depth++;
+      if (tokens[j].v === "]" && --depth === 0) break;
+    }
+    if (depth) throw new Error('Missing "]"');
+    const args = splitArgs(tokens.slice(i + 2, j));
+    if (args.length !== 2) throw new Error("Use: Table[expression, {n, 1, 10}]");
+    const id = "tableResult" + tableId++;
+    Object.defineProperty(vars, id, { get: () => makeTable(args[0], args[1]), configurable: true });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+  return runPlain(tokens);
+};
+
+commands.push("Table[Prime[n], {n, 1, 10}]", "PrimeQ[7]");
