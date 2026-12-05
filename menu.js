@@ -179,3 +179,49 @@ menus.Insert[0][1] = () => {
   name.size = 10;
   name.placeholder = "name";
 };
+// show matrices in the input cell as a real matrix
+css.textContent += ".view{flex:1;min-width:0;overflow-x:auto;white-space:pre-wrap;cursor:text;font:bold 16px/24px 'Courier New',monospace}" +
+  ".view table{display:inline-table;vertical-align:middle;margin:4px 2px;border-left:2px solid;border-right:2px solid;border-radius:12px;padding:0 4px}" +
+  ".view td{padding:0 8px;text-align:center}";
+
+const matrixText = /\{\s*\{[^{}]*\}(?:\s*,\s*\{[^{}]*\})*\s*\}/g;
+
+function toTable(m) {
+  const rows = m.match(/\{[^{}]*\}/g).map(r =>
+    "<tr>" + r.slice(1, -1).split(",").map(v => "<td>" + v.trim() + "</td>").join("") + "</tr>");
+  return "<table>" + rows.join("") + "</table>";
+}
+
+function showText(t) {
+  const view = t.parentElement.querySelector(".view");
+  if (view) view.remove();
+  t.style.display = "";
+  fit(t);
+}
+
+function showMatrix(t) {
+  showText(t);
+  if (!t.value.match(matrixText)) return;
+  const v = document.createElement("div");
+  v.className = "view";
+  v.innerHTML = t.value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(matrixText, toTable);
+  v.onclick = () => { showText(t); t.focus(); };
+  t.after(v);
+  t.style.display = "none";
+}
+
+notebook.addEventListener("focusout", e => { if (e.target.tagName === "TEXTAREA") showMatrix(e.target); });
+
+const insertPlain = insert;
+insert = text => {
+  const t = box();
+  const isMatrix = /^\w+ = \{\{/.test(text);
+  showText(t);
+  insertPlain(isMatrix ? text + ";" : text);
+  if (isMatrix) { t.blur(); showMatrix(t); }
+};
+
+menus.Edit.forEach(item => {
+  const action = item[1];
+  item[1] = () => { showText(box()); action(); };
+});
