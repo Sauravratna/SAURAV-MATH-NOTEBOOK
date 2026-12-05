@@ -157,3 +157,25 @@ document.querySelectorAll(".menubar button").forEach(b => b.onclick = e => {
   drop.style.left = Math.max(0, Math.min(r.left, innerWidth - drop.offsetWidth)) + "px";
 });
 document.addEventListener("click", closeMenu);
+// show In[n] only after a cell is run
+css.textContent += ".cell:not(.done) > .label { visibility: hidden }";
+const runCell = evaluate;
+evaluate = cell => { cell.classList.add("done"); runCell(cell); };
+
+// each new matrix goes on its own line
+const insertText = insert;
+insert = text => {
+  const t = box();
+  const before = t.value.slice(0, t.selectionStart);
+  if (text.includes("{{") && before.trim() && !before.endsWith("\n")) text = "\n" + text;
+  insertText(text);
+};
+
+// name box starts empty: type any name
+menus.Insert[0][1] = () => {
+  matrixDialog();
+  const name = document.getElementById("mn");
+  name.value = "";
+  name.size = 10;
+  name.placeholder = "name";
+};
