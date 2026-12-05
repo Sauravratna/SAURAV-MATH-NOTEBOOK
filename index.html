@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Saurav Math Notebook</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="window">
+    <div class="titlebar">
+      <span>∑ Saurav Math Notebook - [Untitled-1]</span>
+      <span>— ▢ ✕</span>
+    </div>
+    <nav class="menubar">
+      <button>File</button><button>Edit</button><button>Insert</button>
+      <button>Format</button><button>Cell</button><button>Graphics</button>
+      <button>Evaluation</button><button>Palettes</button>
+      <button>Window</button><button>Help</button>
+    </nav>
+    <main id="notebook">
+      <div class="cell">
+        <span class="label">In[1]:=</span>
+        <textarea rows="2" spellcheck="false" autocapitalize="off" autocorrect="off">A = {{2,2,1},{1,3,1},{1,2,2}}</textarea>
+      </div>
+    </main>
+    <div class="statusbar">Shift + Enter = Run</div>
+  </div>
+  <script src="matrix.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
