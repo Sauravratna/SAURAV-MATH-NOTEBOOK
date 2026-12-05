@@ -293,3 +293,27 @@ run = tokens => {
 };
 
 commands.push("Table[Prime[n], {n, 1, 10}]", "PrimeQ[7]");
+// Complement, Partition and TableForm
+M.Complement = (first, ...others) => {
+  const remove = new Set(others.flat());
+  return [...new Set(first)].filter(v => !remove.has(v)).sort((a, b) => a - b);
+};
+M.Partition = (list, n) => {
+  if (!Array.isArray(list) || !Number.isInteger(n) || n < 1) throw new Error("Use: Partition[list, 7]");
+  return Array.from({ length: Math.floor(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
+};
+M.TableForm = list => ({ table: list });
+
+const showPlain = show;
+show = v => {
+  if (!v || !v.table) return showPlain(v);
+  const rows = [].concat(v.table).map(r =>
+    "<tr>" + [].concat(r).map(c => '<td style="padding:1px 18px 1px 0;text-align:left">' + show(c) + "</td>").join("") + "</tr>");
+  return "<table>" + rows.join("") + "</table>";
+};
+
+// TableAlignments -> Left is accepted (tables are always left aligned)
+const tokenizePlain = tokenize;
+tokenize = src => tokenizePlain(src.replace(/,\s*TableAlignments\s*(->|→)\s*Left/g, ""));
+
+commands.push("Complement[{1,2,3,4}, {2}]", "Partition[{1,2,3,4}, 2]", "TableForm[{{1,2},{3,4}}]");
