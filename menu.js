@@ -317,3 +317,198 @@ const tokenizePlain = tokenize;
 tokenize = src => tokenizePlain(src.replace(/,\s*TableAlignments\s*(->|→)\s*Left/g, ""));
 
 commands.push("Complement[{1,2,3,4}, {2}]", "Partition[{1,2,3,4}, 2]", "TableForm[{{1,2},{3,4}}]");
+// functions, constants and numerical integration
+const mapNum = f => function g(v) {
+  if (Array.isArray(v)) return v.map(g);
+  const r = typeof v === "number" ? f(v) : NaN;
+  if (!Number.isFinite(r)) throw new Error("Math error: result is not a real number");
+  return r;
+};
+["Sin", "Cos", "Tan", "Exp", "Log", "Abs"].forEach(n => M[n] = mapNum(Math[n.toLowerCase()]));
+M.Sqrt = mapNum(v => Math.sqrt(v < 0 && v > -1e-9 ? 0 : v));
+M.N = v => ({ symbol: typeof v === "number" ? String(Number(v.toPrecision(6))) : show(v) });
+Object.defineProperty(vars, "Pi", { value: Math.PI });
+Object.defineProperty(vars, "E", { value: Math.E });
+
+// Gauss-Legendre points on 0..1
+function gauss(n) {
+  return Array.from({ length: n }, (_, i) => {
+    let x = Math.cos(Math.PI * (i + 0.75) / (n + 0.5)), d;
+    for (let k = 0; k < 50; k++) {
+      let p = 1, q = 0;
+      for (let j = 1; j <= n; j++) [p, q] = [((2 * j - 1) * x * p - (j - 1) * q) / j, p];
+      d = n * (x * p - q) / (x * x - 1);
+      x -= p / d;
+    }
+    return [(x + 1) / 2, 1 / ((1 - x * x) * d * d)];
+  });
+}
+
+const valueOf = tokens => {
+  const v = run(tokens.slice())[0];
+  if (typeof v !== "number") throw new Error("Integral needs numbers (check the variable names)");
+  return v;
+};
+
+function integrate(body, ranges) {
+  const bad = new Error("Use: Integrate[f, {x, 0, 1}]  (limits are required)");
+  if (!ranges.length || ranges.length > 3) throw bad;
+  const limits = ranges.map(r => {
+    if (!r.length || r[0].v !== "{" || r[r.length - 1].v !== "}") throw bad;
+    const parts = splitArgs(r.slice(1, -1));
+    if (parts.length !== 3 || parts[0].length !== 1) throw bad;
+    return { name: parts[0][0].v, from: parts[1], to: parts[2] };
+  });
+  const total = (level, points) => {
+    if (level === limits.length) return valueOf(body);
+    const { name, from, to } = limits[level];
+    const a = valueOf(from), b = valueOf(to);
+    const had = Object.hasOwn(vars, name), old = vars[name];
+    let sum = 0;
+    points.forEach(([t, w]) => {
+      // this substitution keeps square-root end points accurate
+      vars[name] = a + (b - a) * t * t * (3 - 2 * t);
+      sum += w * 6 * t * (1 - t) * total(level + 1, points);
+    });
+    if (had) vars[name] = old; else delete vars[name];
+    return sum * (b - a);
+  };
+  const n = [64, 32, 18][limits.length - 1];
+  const result = total(0, gauss(n));
+  if (Math.abs(result - total(0, gauss(n - 5))) > 1e-5 * (1 + Math.abs(result)))
+    throw new Error("Cannot calculate this integral accurately");
+  return clean(result);
+}
+
+const runBeforeIntegral = run;
+run = tokens => {
+  for (let i = 0; i < tokens.length; i++) {
+    if ((tokens[i].v === "Pi" || tokens[i].v === "E") && tokens[i + 1] && tokens[i + 1].v === "=")
+      throw new Error(tokens[i].v + " is a constant, use another name");
+    if (!/^N?Integrate$/.test(tokens[i].v) || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    let depth = 1, j = i + 2;
+    for (; j < tokens.length; j++) {
+      if (tokens[j].v === "[") depth++;
+      if (tokens[j].v === "]" && --depth === 0) break;
+    }
+    if (depth) throw new Error('Missing "]"');
+    const [body, ...ranges] = splitArgs(tokens.slice(i + 2, j));
+    const id = "integralResult" + tableId++;
+    Object.defineProperty(vars, id, { get: () => integrate(body, ranges), configurable: true });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+  return runBeforeIntegral(tokens);
+};
+
+// show integral, root and power signs in the input cell
+css.textContent += ".int{display:inline-flex;align-items:center;vertical-align:middle;margin:4px 2px}.int b{font:44px/1 serif}" +
+  ".lim{display:inline-flex;flex-direction:column;justify-content:space-between;gap:14px;font-size:12px;line-height:16px}" +
+  ".root{border-top:1.5px solid;padding:0 2px}" +
+  ".pal{position:fixed;right:6px;bottom:28px;z-index:4;width:232px;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:6px;background:#f3f3f3;border:1px solid #999;box-shadow:0 4px 12px #0004}" +
+  ".pal button{height:38px;border:1px solid #bbb;background:#fff;font-size:15px;cursor:pointer}.pal .head{grid-column:1/-1;display:flex;justify-content:space-between;font-size:12px}" +
+  ".pal .head button{height:20px;font-size:12px}";
+
+// read "name[ ... ]" starting at position i
+function readCall(s, i) {
+  const open = s.indexOf("[", i);
+  const args = [""];
+  let depth = 0;
+  for (let k = open; k < s.length; k++) {
+    const c = s[k];
+    if ("[{(".includes(c) && ++depth === 1) continue;
+    if ("]})".includes(c) && --depth === 0) return { args, end: k + 1 };
+    if (c === "," && depth === 1) args.push("");
+    else args[args.length - 1] += c;
+  }
+  return null;
+}
+
+function pretty(s) {
+  let out = "";
+  for (let i = 0; i < s.length; ) {
+    const m = /^(N?Integrate|Sqrt)\[/.exec(s.slice(i));
+    const call = m && readCall(s, i);
+    if (call && m[1] === "Sqrt") {
+      out += '√<span class="root">' + pretty(call.args.join(",")) + "</span>";
+      i = call.end;
+      continue;
+    }
+    if (call) {
+      const ranges = call.args.slice(1).map(r => readCall("r[" + r.trim().slice(1, -1) + "]", 0));
+      if (ranges.length && ranges.every(r => r && r.args.length === 3)) {
+        const signs = ranges.map(r => '<span class="int"><b>∫</b><span class="lim"><span>' + pretty(r.args[2].trim()) +
+          "</span><span>" + pretty(r.args[1].trim()) + "</span></span></span>").join("");
+        const d = ranges.map(r => " ⅆ" + pretty(r.args[0].trim())).reverse().join("");
+        out += signs + " " + pretty(call.args[0].trim()) + d;
+        i = call.end;
+        continue;
+      }
+    }
+    const p = /^\^(\w+)/.exec(s.slice(i));
+    if (p) { out += "<sup>" + p[1] + "</sup>"; i += p[0].length; continue; }
+    const c = s[i++];
+    out += c === "&" ? "&amp;" : c === "<" ? "&lt;" : c;
+  }
+  return out.replace(/\bPi\b/g, "π");
+}
+
+showMatrix = t => {
+  showText(t);
+  if (!t.value.match(matrixText) && !/Integrate\[|Sqrt\[/.test(t.value)) return;
+  const v = document.createElement("div");
+  v.className = "view";
+  v.innerHTML = pretty(t.value).replace(matrixText, toTable);
+  v.onclick = () => { showText(t); t.focus(); };
+  t.after(v);
+  t.style.display = "none";
+};
+
+// integral form
+function integralDialog(levels) {
+  const names = ["x", "y", "z"].slice(0, levels);
+  const d = popup("<b>Integral</b><p>Function <input id='fn' size='18' placeholder='x*Exp[x]'></p>" +
+    names.map(n => "<p>" + n + " : from <input class='lo' size='9'> to <input class='hi' size='9'></p>").join("") +
+    "<p><label><input type='checkbox' id='num' checked> decimal answer (// N)</label></p><p><button id='ok'>Insert</button></p>");
+  const lo = d.querySelectorAll(".lo"), hi = d.querySelectorAll(".hi");
+  d.querySelector("#ok").onclick = () => {
+    const ranges = names.map((n, i) => "{" + n + ", " + (lo[i].value.trim() || "0") + ", " + (hi[i].value.trim() || "1") + "}");
+    const text = "Integrate[" + (d.querySelector("#fn").value.trim() || "1") + ", " + ranges.join(", ") + "]" +
+      (d.querySelector("#num").checked ? " // N" : "");
+    d.close();
+    const t = box();
+    showText(t);
+    const before = t.value.slice(0, t.selectionStart);
+    insert((before.trim() && !before.endsWith("\n") ? "\n" : "") + text);
+    t.blur();
+    showMatrix(t);
+  };
+}
+
+// symbol palette: [button, text to insert, cursor steps back]
+const symbols = [["∫", 1], ["∬", 2], ["∭", 3], ["√", "Sqrt[]", 1], ["xⁿ", "^"], ["a/b", "()/()", 4], ["π", "Pi"], ["e", "E"],
+  ["eˣ", "Exp[]", 1], ["ln", "Log[]", 1], ["sin", "Sin[]", 1], ["cos", "Cos[]", 1], ["tan", "Tan[]", 1], ["|x|", "Abs[]", 1],
+  ["( )", "()", 1], ["[ ]", "[]", 1], ["{ }", "{}", 1], ["×", "*"], ["// N", " // N"], ["↵", "\n"]];
+
+function symbolPalette() {
+  if (document.querySelector(".pal")) return;
+  const pal = document.createElement("div");
+  pal.className = "pal";
+  pal.innerHTML = '<div class="head"><b>Math Symbols</b><button>✕</button></div>';
+  pal.querySelector("button").onclick = () => pal.remove();
+  symbols.forEach(([label, text, back]) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.onpointerdown = b.onmousedown = e => e.preventDefault(); // keep the cursor in the cell
+    b.onclick = () => {
+      if (typeof text === "number") return integralDialog(text);
+      insert(text);
+      const t = box();
+      if (back) t.selectionStart = t.selectionEnd = t.selectionStart - back;
+    };
+    pal.append(b);
+  });
+  document.body.append(pal);
+}
+
+menus.Palettes.push(["Math Symbols", symbolPalette]);
+menus.Insert.push(["Integral...", () => integralDialog(1)]);
