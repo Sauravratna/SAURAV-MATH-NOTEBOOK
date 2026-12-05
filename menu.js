@@ -512,3 +512,45 @@ function symbolPalette() {
 
 menus.Palettes.push(["Math Symbols", symbolPalette]);
 menus.Insert.push(["Integral...", () => integralDialog(1)]);
+// accept typed signs: √( ), x², x³, π, −
+function normalize(s) {
+  s = s.replace(/²/g, "^2").replace(/³/g, "^3").replace(/π/g, " Pi ").replace(/−/g, "-");
+  for (let i = s.lastIndexOf("√"); i >= 0; i = s.lastIndexOf("√")) {
+    const rest = s.slice(i + 1).trimStart();
+    let inside, after;
+    if (rest[0] === "(" || rest[0] === "[") {
+      let depth = 0, k = 0;
+      for (; k < rest.length; k++) {
+        if ("([".includes(rest[k])) depth++;
+        if (")]".includes(rest[k]) && --depth === 0) break;
+      }
+      if (depth) throw new Error("A bracket is not closed after √");
+      inside = rest.slice(1, k);
+      after = rest.slice(k + 1);
+    } else {
+      const m = /^(\d+(\.\d+)?|[A-Za-z]\w*)/.exec(rest);
+      if (!m) throw new Error("Write something after √, like √(25-x^2)");
+      inside = m[0];
+      after = rest.slice(m[0].length);
+    }
+    s = s.slice(0, i) + "Sqrt[" + inside + "]" + after;
+  }
+  return s;
+}
+
+const tokenizeBeforeSigns = tokenize;
+tokenize = src => tokenizeBeforeSigns(normalize(src));
+
+const prettyBeforeSigns = pretty;
+pretty = s => {
+  try { s = normalize(s); } catch (e) { /* still typing */ }
+  return prettyBeforeSigns(s);
+};
+
+const showMatrixBeforeSigns = showMatrix;
+showMatrix = t => {
+  if (/[√²³]/.test(t.value)) {
+    try { t.value = normalize(t.value); } catch (e) { /* keep as typed */ }
+  }
+  showMatrixBeforeSigns(t);
+};
