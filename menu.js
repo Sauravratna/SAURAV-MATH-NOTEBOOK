@@ -701,3 +701,328 @@ run = tokens => {
 
 commands.push("Limit[f[x], x -> 0]", "Limit[f[x], x -> 0, Direction -> 1]", "f[x_] = x^2 + 1", "a == b");
 symbols.push(["lim", "Limit[, x -> ]", 8], ["→", "->"], ["==", "=="], ["x_", "_"]);
+// Integrate without limits: Integrate[f, x]
+(function () {
+  const fail = why => { throw new Error("Cannot integrate this yet: " + why); };
+  const isInt = v => Math.abs(v - Math.round(v)) < 1e-9;
+  const r9 = v => +v.toFixed(9);
+  const same = (a, b) => Math.abs(a - b) < 1e-9;
+  const key = t => (t.f ? [t.f.t, r9(t.f.a), r9(t.f.b), t.f.n === undefined ? "" : r9(t.f.n)].join(":") : "") + "|" + r9(t.p);
+
+  // an expression is a list of terms: c * x^p * (nothing | Exp | Sin | Cos | Log | (a x + b)^n)
+  const simplify = list => {
+    const map = new Map();
+    list.forEach(t => {
+      const k = key(t);
+      if (map.has(k)) map.get(k).c += t.c; else map.set(k, { ...t });
+    });
+    return [...map.values()].filter(t => Math.abs(t.c) > 1e-12);
+  };
+  const constant = c => (c ? [{ c, p: 0, f: null }] : []);
+  const isConst = S => S.every(t => t.p === 0 && !t.f);
+  const constValue = S => S.reduce((s, t) => s + t.c, 0);
+  const add = (A, B) => simplify(A.concat(B));
+  const scale = (A, k) => simplify(A.map(t => ({ ...t, c: t.c * k })));
+
+  const mulTermSingle = (s, t) => {
+    const c = s.c * t.c;
+    if (!s.f && !t.f) return { c, p: s.p + t.p, f: null };
+    if (!s.f || !t.f) {
+      const [g, h] = s.f ? [s, t] : [t, s];
+      if (g.f.t === "lin") {
+        if (h.p === 0) return { c, p: 0, f: g.f };
+        fail("(a x + b) to a power, multiplied by x");
+      }
+      const p = g.p + h.p;
+      if (!isInt(p) || p < -1e-9) fail("x with a negative or fractional power next to Sin, Cos or Exp");
+      return { c, p: Math.round(p), f: g.f };
+    }
+    if (s.f.t === "exp" && t.f.t === "exp") {
+      const a = s.f.a + t.f.a, b = s.f.b + t.f.b, p = s.p + t.p;
+      if (!isInt(p) || p < -1e-9) fail("a negative or fractional power of x next to Exp");
+      if (Math.abs(a) < 1e-12) return { c: c * Math.exp(b), p, f: null };
+      return { c, p: Math.round(p), f: { t: "exp", a, b } };
+    }
+    if (s.f.t === "lin" && t.f.t === "lin" && same(s.f.a, t.f.a) && same(s.f.b, t.f.b)) {
+      const n = s.f.n + t.f.n;
+      return Math.abs(n) < 1e-12 ? { c, p: 0, f: null } : { c, p: 0, f: { t: "lin", a: s.f.a, b: s.f.b, n } };
+    }
+    return fail("a product like Exp[x] Sin[x]");
+  };
+  const trigProduct = (s, t) => {
+    const c = s.c * t.c, p = s.p + t.p;
+    if (!isInt(p) || p < -1e-9) fail("a negative or fractional power of x next to Sin or Cos");
+    const u = s.f, v = t.f, pp = Math.round(p);
+    const mk = (kind, a, b, k) => Math.abs(a) < 1e-12
+      ? { c: c * k * (kind === "cos" ? Math.cos(b) : Math.sin(b)), p: pp, f: null }
+      : { c: c * k, p: pp, f: { t: kind, a, b } };
+    if (u.t === "sin" && v.t === "sin") return [mk("cos", u.a - v.a, u.b - v.b, 0.5), mk("cos", u.a + v.a, u.b + v.b, -0.5)];
+    if (u.t === "cos" && v.t === "cos") return [mk("cos", u.a - v.a, u.b - v.b, 0.5), mk("cos", u.a + v.a, u.b + v.b, 0.5)];
+    const [S, C] = u.t === "sin" ? [u, v] : [v, u];
+    return [mk("sin", S.a + C.a, S.b + C.b, 0.5), mk("sin", S.a - C.a, S.b - C.b, 0.5)];
+  };
+  const isTrig = f => f && (f.t === "sin" || f.t === "cos");
+  const mulTerm = (s, t) => isTrig(s.f) && isTrig(t.f) ? trigProduct(s, t) : [mulTermSingle(s, t)];
+  const mul = (A, B) => simplify(A.flatMap(s => B.flatMap(t => mulTerm(s, t))));
+
+  // S = a x + b ?
+  const linear = S => {
+    let a = 0, b = 0;
+    for (const t of S) {
+      if (t.f) return null;
+      if (t.p === 0) b += t.c; else if (t.p === 1) a += t.c; else return null;
+    }
+    return { a, b };
+  };
+
+  // a polynomial that is a perfect power of a straight line, e.g. 9x^2 - 6x + 1 = (3x - 1)^2
+  const perfectPower = A => {
+    const co = [];
+    for (const t of A) {
+      if (t.f || !isInt(t.p) || t.p < 0) return null;
+      co[Math.round(t.p)] = (co[Math.round(t.p)] || 0) + t.c;
+    }
+    const m = co.length - 1;
+    if (m < 2) return null;
+    for (let j = 0; j <= m; j++) co[j] = co[j] || 0;
+    const cm = co[m], beta = co[m - 1] / (m * cm);
+    let binom = 1;
+    for (let j = m; j >= 0; j--) {
+      if (Math.abs(co[j] - cm * binom * beta ** (m - j)) > 1e-9 * (1 + Math.abs(co[j]))) return null;
+      binom = binom * j / (m - j + 1);
+    }
+    const sign = cm < 0 ? -1 : 1, r = Math.abs(cm) ** (1 / m);
+    if (sign < 0 && m % 2 === 0) return null;
+    const nice = fraction(r);
+    return nice && Math.abs(r - nice[0] / nice[1]) < 1e-9 ? { c: sign, a: r, b: r * beta, m } : { c: cm, a: 1, b: beta, m };
+  };
+
+  const raise = (A, E) => {
+    if (!isConst(E)) {
+      if (!isConst(A)) fail("x in both the base and the power");
+      const base = constValue(A), lin = linear(E);
+      if (base <= 0 || !lin) fail("this kind of power");
+      const k = Math.log(base);
+      return lin.a === 0 ? constant(Math.exp(k * lin.b)) : [{ c: 1, p: 0, f: { t: "exp", a: k * lin.a, b: k * lin.b } }];
+    }
+    const e = constValue(E);
+    if (Math.abs(e) < 1e-12) return constant(1);
+    if (isInt(e) && e > 0) {
+      if (e > 50) fail("a power bigger than 50");
+      let R = A;
+      for (let i = 1; i < Math.round(e); i++) R = mul(R, A);
+      return R;
+    }
+    if (A.length === 1) {
+      const t = A[0];
+      if (!t.f) {
+        if (t.c < 0 && !isInt(e)) fail("a negative number to a fractional power");
+        return [{ c: t.c ** e, p: t.p * e, f: null }];
+      }
+      if (t.p === 0 && t.f.t === "exp") return [{ c: t.c ** e, p: 0, f: { t: "exp", a: t.f.a * e, b: t.f.b * e } }];
+      if (t.p === 0 && t.f.t === "lin") return [{ c: t.c ** e, p: 0, f: { ...t.f, n: t.f.n * e } }];
+    }
+    const lin = linear(A);
+    if (lin && lin.a !== 0) return [{ c: 1, p: 0, f: { t: "lin", a: lin.a, b: lin.b, n: e } }];
+    const pp = perfectPower(A);
+    if (pp) {
+      if (pp.c < 0 && !isInt(e)) fail("a negative number to a fractional power");
+      return [{ c: pp.c ** e, p: 0, f: { t: "lin", a: pp.a, b: pp.b, n: pp.m * e } }];
+    }
+    return fail("a power or fraction whose base is not a straight line (a x + b)");
+  };
+
+  const applyFunction = (name, A) => {
+    if (name === "Sqrt") return raise(A, constant(0.5));
+    if (!["Sin", "Cos", "Exp"].includes(name)) fail(name + " is not supported");
+    if (isConst(A)) {
+      const v = constValue(A);
+      return constant({ Sin: Math.sin, Cos: Math.cos, Exp: Math.exp }[name](v));
+    }
+    const lin = linear(A);
+    if (!lin) fail(name + " of something that is not a straight line (a x + b)");
+    return [{ c: 1, p: 0, f: { t: name.toLowerCase(), a: lin.a, b: lin.b } }];
+  };
+
+  function parse(tokens, name) {
+    let i = 0;
+    const peek = () => tokens[i] && tokens[i].v;
+    const expect = v => { if (peek() !== v) throw new Error('Missing "' + v + '"'); i++; };
+    function primary() {
+      const t = peek();
+      if (t === undefined) throw new Error("Incomplete expression");
+      i++;
+      if (/^\d/.test(t)) return constant(Number(t));
+      if (t === "(") { const v = sum(); expect(")"); return v; }
+      if (/^[A-Za-z]/.test(t)) {
+        if (peek() === "[") {
+          i++;
+          const arg = sum();
+          if (peek() === ",") fail(t + " with more than one value");
+          expect("]");
+          if (typeof funcs !== "undefined" && funcs[t]) {
+            if (!(arg.length === 1 && arg[0].p === 1 && arg[0].c === 1 && !arg[0].f)) fail(t + "[...] only works as " + t + "[" + name + "]");
+            return parse(tokenize(funcs[t].body), funcs[t].param);
+          }
+          return applyFunction(t, arg);
+        }
+        if (t === name) return [{ c: 1, p: 1, f: null }];
+        if (Object.hasOwn(vars, t) && typeof vars[t] === "number") return constant(vars[t]);
+        throw new Error("Unknown symbol: " + t + " (only " + name + " and numbers can be used)");
+      }
+      throw new Error("Unexpected: " + t);
+    }
+    function powerNode() {
+      const base = primary();
+      if (peek() === "^") { i++; return raise(base, unary()); }
+      return base;
+    }
+    function unary() {
+      if (peek() === "-") { i++; return scale(unary(), -1); }
+      if (peek() === "+") { i++; return unary(); }
+      return powerNode();
+    }
+    function term() {
+      let v = unary();
+      for (;;) {
+        const t = peek();
+        if (t === "*") { i++; v = mul(v, unary()); }
+        else if (t === "/") { i++; v = mul(v, raise(unary(), constant(-1))); }
+        else if (t && /^[\dA-Za-z(]/.test(t)) v = mul(v, unary());
+        else return v;
+      }
+    }
+    function sum() {
+      let v = term();
+      while (peek() === "+" || peek() === "-") {
+        const op = tokens[i++].v, r = term();
+        v = add(v, op === "+" ? r : scale(r, -1));
+      }
+      return v;
+    }
+    const result = sum();
+    if (i < tokens.length) throw new Error("Unexpected: " + tokens[i].v);
+    return result;
+  }
+
+  // j-th antiderivative of Exp / Sin / Cos (before dividing by a^j): [sign, kind]
+  const step = (kind, j) => {
+    if (kind === "exp") return [1, "exp"];
+    const table = kind === "sin" ? [[1, "sin"], [-1, "cos"], [-1, "sin"], [1, "cos"]]
+                                 : [[1, "cos"], [1, "sin"], [-1, "cos"], [-1, "sin"]];
+    return table[j % 4];
+  };
+
+  const antiderivative = S => {
+    const out = [];
+    S.forEach(t => {
+      if (!t.f) {
+        if (same(t.p, -1)) out.push({ c: t.c, p: 0, f: { t: "log", a: 1, b: 0 } });
+        else out.push({ c: t.c / (t.p + 1), p: t.p + 1, f: null });
+      } else if (t.f.t === "lin") {
+        const { a, b, n } = t.f;
+        if (same(n, -1)) out.push({ c: t.c / a, p: 0, f: { t: "log", a, b } });
+        else out.push({ c: t.c / (a * (n + 1)), p: 0, f: { t: "lin", a, b, n: n + 1 } });
+      } else {
+        // integration by parts, repeated: x^k * F(a x + b)
+        const { t: kind, a, b } = t.f, k = t.p;
+        let fact = 1;
+        for (let m = 0; m <= k; m++) {
+          const [sign, type] = step(kind, m + 1);
+          out.push({ c: t.c * (m % 2 ? -1 : 1) * fact * sign / a ** (m + 1), p: k - m, f: { t: type, a, b } });
+          fact *= k - m;
+        }
+      }
+    });
+    return simplify(out);
+  };
+
+  // ---- writing the answer ----
+  const fraction = v => {
+    for (let d = 1; d <= 1000; d++) {
+      const n = Math.round(v * d);
+      if (n !== 0 && Math.abs(v - n / d) < 1e-9) return [n, d];
+    }
+    return null;
+  };
+  const plain = v => {
+    const f = fraction(Math.abs(v));
+    return f ? (f[1] === 1 ? String(f[0]) : f[0] + "/" + f[1]) : num(Math.abs(v));
+  };
+  const argText = (name, a, b) => {
+    const fr = fraction(Math.abs(a)), sg = a < 0 ? "-" : "";
+    let s;
+    if (!fr) s = sg + num(Math.abs(a)) + name;
+    else if (fr[1] === 1) s = sg + (fr[0] === 1 ? "" : fr[0]) + name;
+    else s = fr[0] === 1 ? sg + name + "/" + fr[1] : sg + "(" + fr[0] + name + ")/" + fr[1];
+    if (Math.abs(b) > 1e-12) s += (b < 0 ? " - " : " + ") + plain(b);
+    return s;
+  };
+  const expText = q => {
+    const fr = fraction(q);
+    return "<sup>" + (fr ? (fr[1] === 1 ? String(fr[0]) : "(" + fr[0] + "/" + fr[1] + ")") : num(q)) + "</sup>";
+  };
+  const powered = (base, raw, q) => same(q, 1) ? base : same(q, 0.5) ? "Sqrt[" + raw + "]" : base + expText(q);
+
+  const termText = (t, name) => {
+    const nums = [], dens = [];
+    const addFactor = (base, raw, q) => (q > 0 ? nums : dens).push(powered(base, raw, Math.abs(q)));
+    if (t.f && t.f.t === "lin") {
+      const arg = argText(name, t.f.a, t.f.b);
+      addFactor("(" + arg + ")", arg, t.f.n);
+    } else {
+      if (Math.abs(t.p) > 1e-12) addFactor(name, name, t.p);
+      if (t.f) {
+        const arg = argText(name, t.f.a, t.f.b);
+        nums.push(t.f.t === "exp" ? "E<sup>" + arg + "</sup>" : t.f.t[0].toUpperCase() + t.f.t.slice(1) + "[" + arg + "]");
+      }
+    }
+    const fr = fraction(Math.abs(t.c));
+    const n = fr ? String(fr[0]) : num(Math.abs(t.c)), d = fr ? fr[1] : 1;
+    const top = [...(n !== "1" || !nums.length ? [n] : []), ...nums];
+    const bottom = [...(d !== 1 ? [String(d)] : []), ...dens];
+    const wrap = parts => parts.length > 1 ? "(" + parts.join(" ") + ")" : parts[0];
+    return bottom.length ? wrap(top) + "/" + wrap(bottom) : top.join(" ");
+  };
+
+  const answer = (S, name) => {
+    const terms = S.slice().sort((a, b) => (a.f ? 1 : 0) - (b.f ? 1 : 0) || a.p - b.p);
+    const text = terms.map((t, i) => (t.c < 0 ? (i ? " - " : "-") : (i ? " + " : "")) + termText(t, name)).join("");
+    return { symbol: text || "0", terms };
+  };
+
+  const integrateWithLimits = integrate;
+  integrate = (body, ranges) => {
+    if (ranges.length === 1 && ranges[0].length === 1 && /^[A-Za-z]/.test(ranges[0][0].v)) {
+      const name = ranges[0][0].v;
+      return answer(antiderivative(parse(body.map(t => ({ v: t.v })), name)), name);
+    }
+    if (ranges.length > 1 && ranges.every(r => r.length === 1)) fail("only one variable at a time, like Integrate[f, x]");
+    return integrateWithLimits(body, ranges);
+  };
+
+  // show ∫ f dx in the input cell (no limits)
+  const prettyBeforeIndefinite = pretty;
+  pretty = s => {
+    const saved = [];
+    let out = "";
+    for (let i = 0; i < s.length; ) {
+      const m = /^N?Integrate\[/.exec(s.slice(i));
+      const call = m && readCall(s, i);
+      if (call && call.args.length === 2 && /^\s*[A-Za-z]\w*\s*$/.test(call.args[1])) {
+        saved.push('<span class="int"><b>∫</b></span> ' + pretty(call.args[0].trim()) + " ⅆ" + call.args[1].trim());
+        out += "\u00a7" + (saved.length - 1) + "\u00a7";
+        i = call.end;
+      } else out += s[i++];
+    }
+    return prettyBeforeIndefinite(out).replace(/\u00a7(\d+)\u00a7/g, (all, k) => saved[+k]);
+  };
+})();
+
+symbols.push(["∫ dx", "Integrate[, x]", 4]);
+menus.Insert.push(["Integral (no limits)", () => {
+  insert("Integrate[, x]");
+  const t = box();
+  t.selectionStart = t.selectionEnd = t.selectionStart - 4;
+}]);
+commands.push("Integrate[x^2, x]", "Integrate[x Exp[x], x]");
