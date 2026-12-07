@@ -554,3 +554,150 @@ showMatrix = t => {
   }
   showMatrixBeforeSigns(t);
 };
+// user functions f[x_] = ..., Limit, == and True/False
+const funcs = {};
+
+const tokenizeBeforeLimit = tokenize;
+tokenize = src => {
+  src = src.replace(/→/g, "->");
+  src = src.replace(/(^|[;\n])[ \t]*([A-Za-z]\w*)\[\s*([A-Za-z]\w*)_\s*\]\s*:?=([^;\n]*)/g, (all, lead, name, param, body) => {
+    if (!body.trim()) throw new Error("Write the formula after = for " + name);
+    funcs[name] = { param, body: body.trim() };
+    return lead;
+  });
+  return tokenizeBeforeLimit(src.replace(/->/g, " To ").replace(/==/g, " Eq "));
+};
+
+const callBeforeFunctions = call;
+call = (name, args) => {
+  const fn = funcs[name];
+  if (!fn) return callBeforeFunctions(name, args);
+  if (args.length !== 1) throw new Error(name + " needs exactly one value");
+  const had = Object.hasOwn(vars, fn.param), old = vars[fn.param];
+  vars[fn.param] = args[0];
+  try { return run(tokenize(fn.body))[0]; }
+  finally { if (had) vars[fn.param] = old; else delete vars[fn.param]; }
+};
+
+const limitNumber = tokens => {
+  const v = run(tokens.map(t => ({ v: t.v, newLine: false })))[0];
+  if (typeof v !== "number") throw new Error("Limit needs numbers here");
+  return v;
+};
+
+function limit(body, rangeTokens, dirTokens) {
+  const bad = new Error("Use: Limit[f, x -> a]  or  Limit[f, x -> a, Direction -> 1]");
+  if (!rangeTokens || rangeTokens.length < 3 || rangeTokens[1].v !== "To" || !/^[A-Za-z]/.test(rangeTokens[0].v)) throw bad;
+  const name = rangeTokens[0].v, a = limitNumber(rangeTokens.slice(2));
+  let direction = 0;
+  if (dirTokens) {
+    if (dirTokens.length < 3 || dirTokens[0].v !== "Direction" || dirTokens[1].v !== "To") throw bad;
+    direction = limitNumber(dirTokens.slice(2));
+    if (direction !== 1 && direction !== -1) throw new Error("Direction must be 1 (from the left) or -1 (from the right)");
+  }
+  const had = Object.hasOwn(vars, name), old = vars[name];
+  const at = x => {
+    vars[name] = x;
+    const v = run(body.slice())[0];
+    if (typeof v !== "number") throw new Error("Limit needs a number-valued expression");
+    return v;
+  };
+  const side = s => { // s = +1 from the right, -1 from the left
+    const near = at(a + s * 1e-6), mid = at(a + s * 1e-4);
+    if (Math.abs(near) > 1e3 && Math.abs(near) > 5 * Math.abs(mid)) return { symbol: (near < 0 ? "-" : "") + "Infinity" };
+    const rich = h => 2 * at(a + s * h / 2) - at(a + s * h);
+    const r1 = rich(1e-3), r2 = rich(1e-5);
+    if (Math.abs(r1 - r2) < 1e-5 * (1 + Math.abs(r2))) return clean(r2);
+    const v = at(a + s * 1e-12);
+    return Math.abs(v) < 1e-5 ? 0 : clean(v);
+  };
+  try {
+    if (direction) return side(-direction);
+    const left = side(-1), right = side(1);
+    const same = typeof left === "number" && typeof right === "number"
+      ? Math.abs(left - right) < 1e-6 * (1 + Math.abs(left)) : JSON.stringify(left) === JSON.stringify(right);
+    return same ? left : { symbol: "Indeterminate" };
+  } finally {
+    if (had) vars[name] = old; else delete vars[name];
+  }
+}
+
+const splitTop = (tokens, sep) => {
+  const parts = [[]];
+  let depth = 0;
+  tokens.forEach(t => {
+    if ("([{".includes(t.v)) depth++;
+    if (")]}".includes(t.v)) depth--;
+    if (t.v === sep && depth === 0) parts.push([]);
+    else parts[parts.length - 1].push({ v: t.v, newLine: false });
+  });
+  return parts;
+};
+
+function equalValue(parts) {
+  const values = parts.map(p => {
+    if (!p.length) throw new Error("A value is missing next to ==");
+    return run(p.slice())[0];
+  });
+  const same = (a, b) => {
+    if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) <= 1e-6 * (1 + Math.abs(a));
+    if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => same(v, b[i]));
+    return JSON.stringify(a) === JSON.stringify(b);
+  };
+  return { symbol: values.every(v => same(v, values[0])) ? "True" : "False" };
+}
+
+function limitPass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].v !== "Limit" || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    let depth = 1, j = i + 2;
+    for (; j < tokens.length; j++) {
+      if (tokens[j].v === "[") depth++;
+      if (tokens[j].v === "]" && --depth === 0) break;
+    }
+    if (depth) throw new Error('Missing "]"');
+    const args = splitArgs(tokens.slice(i + 2, j));
+    if (args.length < 2 || args.length > 3) throw new Error("Use: Limit[f, x -> a, Direction -> 1]");
+    const id = "limitResult" + tableId++;
+    Object.defineProperty(vars, id, { get: () => limit(args[0], args[1], args[2]), configurable: true });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+}
+
+// a == b == c : find it inside each statement
+function equalPass(tokens) {
+  const isOp = v => /^[-+*\/^.=,]$|^(Eq|To|\/\/)$/.test(v);
+  const out = [];
+  let seg = [], depth = 0;
+  const flush = () => {
+    if (!seg.length) return;
+    const assign = seg.length > 2 && /^[A-Za-z]/.test(seg[0].v) && seg[1].v === "=";
+    const body = assign ? seg.slice(2) : seg;
+    const parts = splitTop(body, "Eq");
+    if (parts.length > 1) {
+      const id = "equalResult" + tableId++;
+      Object.defineProperty(vars, id, { get: () => equalValue(parts), configurable: true });
+      out.push(...(assign ? [seg[0], seg[1]] : []), { v: id, newLine: body[0].newLine });
+    } else out.push(...seg);
+    seg = [];
+  };
+  tokens.forEach(t => {
+    const prev = seg[seg.length - 1];
+    if (depth === 0 && t.v === ";") { flush(); out.push(t); return; }
+    if (depth === 0 && t.newLine && prev && !isOp(prev.v)) flush();
+    seg.push(t);
+    if ("([{".includes(t.v)) depth++;
+    if (")]}".includes(t.v)) depth--;
+  });
+  flush();
+  return out;
+}
+
+const runBeforeLimit = run;
+run = tokens => {
+  limitPass(tokens);
+  return runBeforeLimit(equalPass(tokens));
+};
+
+commands.push("Limit[f[x], x -> 0]", "Limit[f[x], x -> 0, Direction -> 1]", "f[x_] = x^2 + 1", "a == b");
+symbols.push(["lim", "Limit[, x -> ]", 8], ["→", "->"], ["==", "=="], ["x_", "_"]);
