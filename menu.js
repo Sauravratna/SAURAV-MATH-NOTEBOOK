@@ -1026,3 +1026,40 @@ menus.Insert.push(["Integral (no limits)", () => {
   t.selectionStart = t.selectionEnd = t.selectionStart - 4;
 }]);
 commands.push("Integrate[x^2, x]", "Integrate[x Exp[x], x]");
+// live preview: shows ∫, √, powers and matrices while you type
+css.textContent += ".cell{flex-wrap:wrap}" +
+  ".pv{order:9;flex:0 0 100%;box-sizing:border-box;padding:2px 0 0 80px;color:#333;white-space:pre-wrap;overflow-x:auto;font:bold 16px/24px 'Courier New',monospace}" +
+  ".pv table{display:inline-table;vertical-align:middle;margin:4px 2px;border-left:2px solid;border-right:2px solid;border-radius:12px;padding:0 4px}" +
+  ".pv td{padding:0 8px;text-align:center}";
+
+function updatePreview(t) {
+  const cell = t.closest(".cell");
+  if (!cell) return;
+  let html = "";
+  if (document.activeElement === t && /Integrate\[|Sqrt\[|[√²³]|\^|\{\s*\{/.test(t.value)) {
+    try { html = pretty(t.value).replace(matrixText, toTable); } catch (e) { html = ""; }
+  }
+  let pv = cell.querySelector(".pv");
+  if (!html) { if (pv) pv.remove(); return; }
+  if (!pv) {
+    pv = document.createElement("div");
+    pv.className = "pv";
+    cell.append(pv);
+  }
+  pv.innerHTML = html;
+}
+
+notebook.addEventListener("input", e => { if (e.target.tagName === "TEXTAREA") updatePreview(e.target); });
+notebook.addEventListener("focusin", e => { if (e.target.tagName === "TEXTAREA") updatePreview(e.target); });
+notebook.addEventListener("focusout", e => {
+  const cell = e.target.closest && e.target.closest(".cell");
+  const pv = cell && cell.querySelector(".pv");
+  if (pv) pv.remove();
+});
+
+const insertBeforePreview = insert;
+insert = text => {
+  insertBeforePreview(text);
+  const t = box();
+  if (document.activeElement === t) updatePreview(t);
+};
