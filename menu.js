@@ -1096,3 +1096,288 @@ const tokenizeBeforeLHL = tokenize;
 tokenize = src => tokenizeBeforeLHL(src
   .replace(/\b([LR])[ \t]*\.[ \t]*H[ \t]*\.[ \t]*L\b/g, "$1HL")
   .replace(/=[ \t]+=/g, "=="));
+// Sum, Product (exact big numbers), Factorial, Binomial
+const MAX_SAFE = 9007199254740991n;
+const fromBig = b => (b >= -MAX_SAFE && b <= MAX_SAFE ? Number(b) : { big: b.toString() });
+const factorialBig = n => {
+  if (n < 0n || n > 5000n) throw new Error("Factorial needs a whole number from 0 to 5000");
+  let r = 1n;
+  for (let k = 2n; k <= n; k++) r *= k;
+  return r;
+};
+const binomialBig = (n, k) => {
+  if (n < 0n || n > 5000n) throw new Error("Binomial needs a whole number n from 0 to 5000");
+  if (k < 0n || k > n) return 0n;
+  if (k > n - k) k = n - k;
+  let r = 1n;
+  for (let j = 1n; j <= k; j++) r = r * (n - k + j) / j;
+  return r;
+};
+const wholeNumber = v => {
+  if (typeof v !== "number" || !Number.isInteger(v)) throw new Error("A whole number is needed here");
+  return BigInt(v);
+};
+M.Factorial = n => fromBig(factorialBig(wholeNumber(n)));
+M.Binomial = (n, k) => fromBig(binomialBig(wholeNumber(n), wholeNumber(k)));
+
+// big numbers: write with a space between every 3 digits
+const groupDigits = s => s.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+const showBeforeBig = show;
+show = v => v && typeof v.big === "string" ? '<span style="white-space:normal">' + groupDigits(v.big) + "</span>" : showBeforeBig(v);
+
+const scientific = s => {
+  const neg = s[0] === "-", d = neg ? s.slice(1) : s;
+  let exp = d.length - 1;
+  let txt = Number((Number(d.slice(0, 12)) / 10 ** (Math.min(d.length, 12) - 1)).toPrecision(6));
+  if (txt >= 10) { txt = 1; exp++; }
+  return (neg ? "-" : "") + txt + "×10<sup>" + exp + "</sup>";
+};
+const numericBeforeBig = M.N;
+M.N = v => v && typeof v.big === "string" ? { symbol: scientific(v.big) } : numericBeforeBig(v);
+
+// exact whole-number calculation (BigInt). Anything else -> not exact.
+const NOT_EXACT = { notExact: true };
+function exactValue(tokens, scope) {
+  let i = 0;
+  const peek = () => tokens[i] && tokens[i].v;
+  const no = () => { throw NOT_EXACT; };
+  const expect = v => { if (peek() !== v) no(); i++; };
+  function args() {
+    const list = [];
+    while (peek() !== "]") {
+      list.push(sum());
+      if (peek() === ",") i++; else break;
+    }
+    expect("]");
+    return list;
+  }
+  function primary() {
+    const t = peek();
+    if (t === undefined) no();
+    i++;
+    if (/^\d+$/.test(t)) return BigInt(t);
+    if (/^\d/.test(t)) no();
+    if (t === "(") { const v = sum(); expect(")"); return v; }
+    if (/^[A-Za-z]/.test(t)) {
+      if (peek() === "[") {
+        i++;
+        const a = args();
+        if (t === "Factorial" && a.length === 1) return factorialBig(a[0]);
+        if (t === "Binomial" && a.length === 2) return binomialBig(a[0], a[1]);
+        if (typeof funcs !== "undefined" && funcs[t] && a.length === 1)
+          return exactValue(tokenize(funcs[t].body), { ...scope, [funcs[t].param]: a[0] });
+        no();
+      }
+      if (Object.hasOwn(scope, t)) return scope[t];
+      if (Object.hasOwn(vars, t) && Number.isSafeInteger(vars[t])) return BigInt(vars[t]);
+      no();
+    }
+    no();
+  }
+  function powerNode() {
+    const base = primary();
+    if (peek() !== "^") return base;
+    i++;
+    const e = unary();
+    if (e < 0n) no();
+    const size = base < 0n ? (-base).toString(2).length : base.toString(2).length;
+    if (base > 1n || base < -1n) {
+      if (e > 100000n || size * Number(e) > 4e6) throw new Error("The number is too large");
+    }
+    return base ** e;
+  }
+  function unary() {
+    if (peek() === "-") { i++; return -unary(); }
+    if (peek() === "+") { i++; return unary(); }
+    return powerNode();
+  }
+  function term() {
+    let v = unary();
+    for (;;) {
+      const t = peek();
+      if (t === "*") { i++; v *= unary(); }
+      else if (t === "/") {
+        i++;
+        const d = unary();
+        if (d === 0n) throw new Error("Division by zero");
+        if (v % d !== 0n) no();
+        v /= d;
+      } else if (t && /^[\dA-Za-z(]/.test(t)) v *= unary();
+      else return v;
+    }
+  }
+  function sum() {
+    let v = term();
+    while (peek() === "+" || peek() === "-") {
+      const op = tokens[i++].v, r = term();
+      v = op === "+" ? v + r : v - r;
+    }
+    return v;
+  }
+  const result = sum();
+  if (i < tokens.length) no();
+  return result;
+}
+
+const plainNumber = tokens => {
+  const v = run(tokens.map(t => ({ v: t.v, newLine: false })))[0];
+  if (typeof v !== "number") throw new Error("Sum and Product need numbers here");
+  return v;
+};
+
+function readRange(r) {
+  const bad = new Error("Use: Sum[f, {i, 1, 100}]  (or {i, 1, 100, 2} to jump by 2)");
+  if (!r.length || r[0].v !== "{" || r[r.length - 1].v !== "}") throw bad;
+  if (r.some(t => t.v === "Infinity")) throw new Error("Infinite sums are not supported yet");
+  const parts = splitArgs(r.slice(1, -1));
+  if (parts.length < 2 || parts.length > 4 || parts[0].length !== 1 || !/^[A-Za-z]/.test(parts[0][0].v)) throw bad;
+  return parts.length === 2
+    ? { name: parts[0][0].v, from: [{ v: "1" }], to: parts[1], step: null }
+    : { name: parts[0][0].v, from: parts[1], to: parts[2], step: parts[3] || null };
+}
+
+function sumOrProduct(kind, body, ranges) {
+  const limits = ranges.map(readRange);
+  const isSum = kind === "Sum";
+  const counter = { n: 0 };
+  const tick = () => { if (++counter.n > 200000) throw new Error("Too many terms (more than 200000)"); };
+
+  const exact = (level, scope) => {
+    if (level === limits.length) return exactValue(body, scope);
+    const L = limits[level];
+    const a = exactValue(L.from, scope), b = exactValue(L.to, scope), s = L.step ? exactValue(L.step, scope) : 1n;
+    if (s === 0n) throw new Error("The step cannot be 0");
+    const had = Object.hasOwn(scope, L.name), old = scope[L.name];
+    let acc = isSum ? 0n : 1n;
+    for (let k = a; s > 0n ? k <= b : k >= b; k += s) {
+      tick();
+      scope[L.name] = k;
+      const v = exact(level + 1, scope);
+      acc = isSum ? acc + v : acc * v;
+    }
+    if (had) scope[L.name] = old; else delete scope[L.name];
+    return acc;
+  };
+
+  const decimal = level => {
+    if (level === limits.length) return plainNumber(body);
+    const L = limits[level];
+    const a = plainNumber(L.from), b = plainNumber(L.to), s = L.step ? plainNumber(L.step) : 1;
+    if (s === 0) throw new Error("The step cannot be 0");
+    const count = Math.floor((b - a) / s + 1e-9) + 1;
+    const had = Object.hasOwn(vars, L.name), old = vars[L.name];
+    let acc = isSum ? 0 : 1;
+    try {
+      for (let j = 0; j < count; j++) {
+        tick();
+        vars[L.name] = a + j * s;
+        const v = decimal(level + 1);
+        acc = isSum ? acc + v : acc * v;
+      }
+    } finally {
+      if (had) vars[L.name] = old; else delete vars[L.name];
+    }
+    return acc;
+  };
+
+  try {
+    return fromBig(exact(0, {}));
+  } catch (e) {
+    if (e !== NOT_EXACT) throw e;
+  }
+  counter.n = 0;
+  const r = decimal(0);
+  if (!Number.isFinite(r)) throw new Error("The result is too large for decimal numbers");
+  return clean(r);
+}
+
+function sumPass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const kind = tokens[i].v;
+    if ((kind !== "Sum" && kind !== "Product") || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    let depth = 1, j = i + 2;
+    for (; j < tokens.length; j++) {
+      if (tokens[j].v === "[") depth++;
+      if (tokens[j].v === "]" && --depth === 0) break;
+    }
+    if (depth) throw new Error('Missing "]"');
+    const [body, ...ranges] = splitArgs(tokens.slice(i + 2, j));
+    if (!ranges.length) throw new Error("Use: " + kind + "[f, {i, 1, 100}]");
+    const id = "sumResult" + tableId++;
+    Object.defineProperty(vars, id, { get: () => sumOrProduct(kind, body, ranges), configurable: true });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+}
+
+const runBeforeSum = run;
+run = tokens => {
+  sumPass(tokens);
+  return runBeforeSum(tokens);
+};
+
+// show Σ and Π with the limits, as in the notebook
+css.textContent += ".sumsign{display:inline-flex;flex-direction:column;align-items:center;vertical-align:middle;margin:4px 4px;font-size:12px;line-height:16px}" +
+  ".sumsign b{font:36px/1 serif}";
+
+const prettyBeforeSum = pretty;
+pretty = s => {
+  const saved = [];
+  let out = "";
+  for (let i = 0; i < s.length; ) {
+    const m = /^(Sum|Product)\[/.exec(s.slice(i));
+    const call = m && (i === 0 || !/\w/.test(s[i - 1])) && readCall(s, i);
+    if (call && call.args.length >= 2) {
+      const ranges = call.args.slice(1).map(r => readCall("r[" + r.trim().slice(1, -1) + "]", 0));
+      if (ranges.every(r => r && r.args.length >= 2 && r.args.length <= 4)) {
+        const sign = m[1] === "Sum" ? "∑" : "∏";
+        const signs = ranges.map(r => {
+          const a = r.args.map(x => x.trim());
+          const upper = a.length === 2 ? a[1] : a[2], from = a.length === 2 ? "1" : a[1];
+          return '<span class="sumsign"><span>' + pretty(upper) + "</span><b>" + sign + "</b><span>" + pretty(a[0]) + "=" + pretty(from) + "</span></span>";
+        }).join("");
+        saved.push(signs + " " + pretty(call.args[0].trim()));
+        out += "\u00a4" + (saved.length - 1) + "\u00a4";
+        i = call.end;
+        continue;
+      }
+    }
+    out += s[i++];
+  }
+  return prettyBeforeSum(out).replace(/\u00a4(\d+)\u00a4/g, (all, k) => saved[+k]);
+};
+
+const showMatrixBeforeSum = showMatrix;
+showMatrix = t => {
+  showMatrixBeforeSum(t);
+  if (/\b(Sum|Product)\[/.test(t.value) && !t.parentElement.querySelector(".view")) {
+    const v = document.createElement("div");
+    v.className = "view";
+    v.innerHTML = pretty(t.value).replace(matrixText, toTable);
+    v.onclick = () => { showText(t); t.focus(); };
+    t.after(v);
+    t.style.display = "none";
+  }
+};
+
+updatePreview = t => {
+  const cell = t.closest(".cell");
+  if (!cell) return;
+  let html = "";
+  if (document.activeElement === t && /Integrate\[|Sqrt\[|Sum\[|Product\[|[√²³]|\^|\{\s*\{/.test(t.value)) {
+    try {
+      const text = typeof closeForPreview === "function" ? closeForPreview(t.value) : t.value;
+      html = pretty(text).replace(matrixText, toTable);
+    } catch (e) { html = ""; }
+  }
+  let pv = cell.querySelector(".pv");
+  if (!html) { if (pv) pv.remove(); return; }
+  if (!pv) {
+    pv = document.createElement("div");
+    pv.className = "pv";
+    cell.append(pv);
+  }
+  pv.innerHTML = html;
+};
+
+commands.push("Sum[i^2, {i, 1, 10}]", "Product[i, {i, 1, 10}]", "Factorial[20]", "Binomial[10, 3]");
+symbols.push(["∑", "Sum[, {i, 1, 10}]", 14], ["∏", "Product[, {i, 1, 10}]", 14]);
