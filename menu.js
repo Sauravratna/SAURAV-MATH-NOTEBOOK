@@ -1381,3 +1381,232 @@ updatePreview = t => {
 
 commands.push("Sum[i^2, {i, 1, 10}]", "Product[i, {i, 1, 10}]", "Factorial[20]", "Binomial[10, 3]");
 symbols.push(["∑", "Sum[, {i, 1, 10}]", 14], ["∏", "Product[, {i, 1, 10}]", 14]);
+// book examples 31-33: comparisons, f[i_,j_] with conditions, Array, A[[i,j]], Random, If, Table with 2 ranges
+const rules = {};
+
+const DEFINITION = /(^|[;\n])[ \t]*([A-Za-z]\w*)\[\s*((?:[A-Za-z]\w*_\s*,\s*)*[A-Za-z]\w*_)\s*\]\s*:?=([^\n]*)/g;
+
+const tokenizeBeforeRules = tokenize;
+tokenize = src => {
+  src = src.replace(/→/g, "->").replace(/≥/g, ">=").replace(/≤/g, "<=").replace(/≠/g, "!=").replace(/->/g, " To ");
+  src = src.replace(DEFINITION, (all, lead, name, plist, rest) => {
+    const params = plist.split(",").map(s => s.trim().replace(/_$/, ""));
+    const text = rest.trim();
+    if (params.length === 1 && !text.includes("/;")) return all; // simple f[x_] = ... is handled elsewhere
+    const k = text.indexOf("/;");
+    const clean = s => s.trim().replace(/;$/, "").trim();
+    const body = clean(k >= 0 ? text.slice(0, k) : text);
+    const cond = k >= 0 ? clean(text.slice(k + 2)) : null;
+    if (!body) throw new Error("Write the formula after := for " + name);
+    if (cond === "") throw new Error("Write the condition after /; for " + name);
+    const list = rules[name] || (rules[name] = []);
+    const sig = params.length + "|" + cond;
+    const rule = { sig, params, cond, body };
+    const at = list.findIndex(r => r.sig === sig);
+    if (at >= 0) list[at] = rule; else list.push(rule);
+    list.sort((a, b) => (a.cond === null) - (b.cond === null));
+    return lead;
+  });
+  src = src.replace(/<=/g, " Le ").replace(/>=/g, " Ge ").replace(/!=/g, " Ne ")
+    .replace(/</g, " Lt ").replace(/>/g, " Gt ").replace(/&&/g, " And ").replace(/\|\|/g, " Or ");
+  return tokenizeBeforeRules(src);
+};
+
+const callBeforeRules = call;
+call = (name, args) => {
+  const list = rules[name];
+  if (!list) return callBeforeRules(name, args);
+  for (const rule of list) {
+    if (rule.params.length !== args.length) continue;
+    const saved = rule.params.map(p => [Object.hasOwn(vars, p), vars[p]]);
+    rule.params.forEach((p, k) => { vars[p] = args[k]; });
+    try {
+      if (rule.cond !== null) {
+        const c = run(tokenize(rule.cond))[0];
+        if (!(c && c.symbol === "True")) continue;
+      }
+      return run(tokenize(rule.body))[0];
+    } finally {
+      rule.params.forEach((p, k) => { if (saved[k][0]) vars[p] = saved[k][1]; else delete vars[p]; });
+    }
+  }
+  throw new Error(name + " is not defined for these values");
+};
+
+// ---- commands ----
+const buildArray = (fn, dims) => {
+  const name = fn && fn.symbol;
+  if (!name) throw new Error("Use: Array[f, {4, 4}]");
+  const d = [].concat(dims);
+  if (!d.length || d.some(n => !Number.isInteger(n) || n < 1 || n > 1000)) throw new Error("Array sizes must be whole numbers from 1 to 1000");
+  const build = (level, idx) => level === d.length
+    ? call(name, idx.slice())
+    : Array.from({ length: d[level] }, (_, k) => build(level + 1, [...idx, k + 1]));
+  return build(0, []);
+};
+M.Array = buildArray;
+M.Length = v => {
+  const list = v && v.form ? v.form : v;
+  if (!Array.isArray(list)) throw new Error("Length needs a list or matrix");
+  return list.length;
+};
+M.Part = (list, ...idx) => {
+  let v = list && list.form ? list.form : list;
+  for (const k of idx) {
+    if (!Array.isArray(v)) throw new Error("[[ ]] needs a list or matrix");
+    if (!Number.isInteger(k) || k === 0 || Math.abs(k) > v.length) throw new Error("Part " + show(k) + " does not exist");
+    v = v[k > 0 ? k - 1 : v.length + k];
+  }
+  return v;
+};
+
+const randomShape = (count, make) => count === undefined ? make()
+  : Array.isArray(count) ? (count.length ? Array.from({ length: count[0] }, () => randomShape(count.length > 1 ? count.slice(1) : undefined, make)) : make())
+  : Array.from({ length: count }, make);
+const bounds = (range, isInt) => {
+  const [a, b] = Array.isArray(range) ? range : range === undefined ? [0, 1] : [0, range];
+  if (typeof a !== "number" || typeof b !== "number" || (isInt && (!Number.isInteger(a) || !Number.isInteger(b))) || b < a)
+    throw new Error("Use a range like {0, 9}");
+  return [a, b];
+};
+M.RandomInteger = (range, count) => {
+  const [a, b] = bounds(range, true);
+  return randomShape(count, () => a + Math.floor(Math.random() * (b - a + 1)));
+};
+M.RandomReal = (range, count) => {
+  const [a, b] = bounds(range, false);
+  return randomShape(count, () => clean(+(a + Math.random() * (b - a)).toFixed(6)));
+};
+M.Random = (type, range) => {
+  if (type === undefined) return M.RandomReal();
+  if (type.symbol === "Integer") return M.RandomInteger(range === undefined ? [0, 1] : range);
+  if (type.symbol === "Real") return M.RandomReal(range);
+  throw new Error("Use: Random[Integer, {0, 9}]");
+};
+
+// ---- True / False ----
+const RELATIONS = ["Lt", "Gt", "Le", "Ge", "Ne", "Eq"];
+function truth(seg) {
+  const ors = splitTop(seg, "Or");
+  if (ors.length > 1) return ors.some(p => truth(p));
+  const ands = splitTop(seg, "And");
+  if (ands.length > 1) return ands.every(p => truth(p));
+  let depth = 0, k = -1;
+  for (let n = 0; n < seg.length; n++) {
+    const v = seg[n].v;
+    if ("([{".includes(v)) depth++;
+    else if (")]}".includes(v)) depth--;
+    else if (depth === 0 && RELATIONS.includes(v)) { k = n; break; }
+  }
+  if (k >= 0) {
+    const op = seg[k].v, left = seg.slice(0, k), right = seg.slice(k + 1);
+    if (!left.length || !right.length) throw new Error("A value is missing next to the comparison");
+    if (op === "Eq" || op === "Ne") {
+      const same = equalValue([left, right]).symbol === "True";
+      return op === "Eq" ? same : !same;
+    }
+    const a = run(left.slice())[0], b = run(right.slice())[0];
+    if (typeof a !== "number" || typeof b !== "number") throw new Error("Only numbers can be compared with < > <= >=");
+    const tol = 1e-9 * (1 + Math.abs(a) + Math.abs(b));
+    return op === "Lt" ? a < b - tol : op === "Gt" ? a > b + tol : op === "Le" ? a <= b + tol : a >= b - tol;
+  }
+  const v = run(seg.slice())[0];
+  if (v && v.symbol === "True") return true;
+  if (v && v.symbol === "False") return false;
+  throw new Error("A True or False value is needed here");
+}
+
+function boolPass(tokens) {
+  const isOp = v => /^[-+*\/^.=,]$|^(Eq|To|Lt|Gt|Le|Ge|Ne|And|Or|\/\/)$/.test(v);
+  const triggers = ["Lt", "Gt", "Le", "Ge", "Ne", "And", "Or"];
+  const out = [];
+  let seg = [], depth = 0;
+  const flush = () => {
+    if (!seg.length) return;
+    const assign = seg.length > 2 && /^[A-Za-z]/.test(seg[0].v) && seg[1].v === "=";
+    const body = assign ? seg.slice(2) : seg;
+    let d = 0, found = false;
+    for (const t of body) {
+      if ("([{".includes(t.v)) d++;
+      else if (")]}".includes(t.v)) d--;
+      else if (d === 0 && triggers.includes(t.v)) { found = true; break; }
+    }
+    if (found) {
+      const id = "boolResult" + tableId++;
+      const copy = body.map(t => ({ v: t.v, newLine: false }));
+      Object.defineProperty(vars, id, { get: () => ({ symbol: truth(copy) ? "True" : "False" }), configurable: true });
+      out.push(...(assign ? [seg[0], seg[1]] : []), { v: id, newLine: body[0].newLine });
+    } else out.push(...seg);
+    seg = [];
+  };
+  tokens.forEach(t => {
+    const prev = seg[seg.length - 1];
+    if (depth === 0 && t.v === ";") { flush(); out.push(t); return; }
+    if (depth === 0 && t.newLine && prev && !isOp(prev.v)) flush();
+    seg.push(t);
+    if ("([{".includes(t.v)) depth++;
+    if (")]}".includes(t.v)) depth--;
+  });
+  flush();
+  return out;
+}
+
+const closingBracket = (tokens, from) => {
+  let depth = 1;
+  for (let j = from; j < tokens.length; j++) {
+    if (tokens[j].v === "[") depth++;
+    if (tokens[j].v === "]" && --depth === 0) return j;
+  }
+  throw new Error('Missing "]"');
+};
+
+function ifPass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].v !== "If" || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    const j = closingBracket(tokens, i + 2);
+    const args = splitArgs(tokens.slice(i + 2, j));
+    if (args.length < 2 || args.length > 3) throw new Error("Use: If[condition, value if true, value if false]");
+    const id = "ifResult" + tableId++;
+    Object.defineProperty(vars, id, {
+      get: () => truth(args[0]) ? run(args[1].slice())[0] : args[2] ? run(args[2].slice())[0] : { symbol: "Null" },
+      configurable: true
+    });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+}
+
+// A[[1, j]]  ->  Part[A, 1, j]
+function partPass(tokens) {
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (!/^[A-Za-z]/.test(tokens[i].v) || tokens[i + 1].v !== "[" || tokens[i + 2].v !== "[") continue;
+    const j = closingBracket(tokens, i + 3);
+    if (!tokens[j + 1] || tokens[j + 1].v !== "]") throw new Error('Missing "]" after [[ ]]');
+    const inner = tokens.slice(i + 3, j), name = tokens[i].v, newLine = tokens[i].newLine;
+    tokens.splice(i, j + 2 - i, { v: "Part", newLine }, { v: "[" }, { v: name }, { v: "," }, ...inner, { v: "]" });
+  }
+}
+
+// Table[f, {i, 1, 5}, {j, 1, 5}]  ->  Table[Table[f, {j, 1, 5}], {i, 1, 5}]
+function tablePass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].v !== "Table" || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    const j = closingBracket(tokens, i + 2);
+    const args = splitArgs(tokens.slice(i + 2, j));
+    if (args.length <= 2) continue;
+    const t = v => ({ v, newLine: false });
+    const inner = [t("Table"), t("["), ...args[0], ...args.slice(2).flatMap(a => [t(","), ...a]), t("]")];
+    const outer = [t("Table"), t("["), ...inner, t(","), ...args[1], t("]")];
+    outer[0].newLine = tokens[i].newLine;
+    tokens.splice(i, j - i + 1, ...outer);
+  }
+}
+
+const runBeforeBook = run;
+run = tokens => {
+  partPass(tokens);
+  tablePass(tokens);
+  ifPass(tokens);
+  return runBeforeBook(boolPass(tokens));
+};
+
+commands.push("Array[f, {4, 4}]", "Table[Random[Integer, {0, 9}], {i, 1, 5}, {j, 1, 5}]", "A[[1, 2]]", "If[x > 0, 1, 0]", "Length[A]");
