@@ -1610,3 +1610,30 @@ run = tokens => {
 };
 
 commands.push("Array[f, {4, 4}]", "Table[Random[Integer, {0, 9}], {i, 1, 5}, {j, 1, 5}]", "A[[1, 2]]", "If[x > 0, 1, 0]", "Length[A]");
+// CircleThrough[{{x1,y1},{x2,y2},{x3,y3}}] : circle through three points
+const numText = v => String(clean(+v.toFixed(8)));
+const shifted = (name, c) => {
+  const k = clean(+(-c).toFixed(8));
+  return k === 0 ? name : name + (k > 0 ? "+" : "-") + Math.abs(k);
+};
+M.CircleThrough = pts => {
+  const p = pts && pts.form ? pts.form : pts;
+  if (!Array.isArray(p) || p.length !== 3 || p.some(r => !Array.isArray(r) || r.length !== 2 || r.some(n => typeof n !== "number")))
+    throw new Error("Use: CircleThrough[{{x1, y1}, {x2, y2}, {x3, y3}}] with 3 points");
+  const [[x1, y1], [x2, y2], [x3, y3]] = p;
+  const d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
+  if (Math.abs(d) < 1e-12) throw new Error("These 3 points are on one straight line, so there is no circle");
+  const s1 = x1 * x1 + y1 * y1, s2 = x2 * x2 + y2 * y2, s3 = x3 * x3 + y3 * y3;
+  const cx = (s1 * (y2 - y3) + s2 * (y3 - y1) + s3 * (y1 - y2)) / d;
+  const cy = (s1 * (x3 - x2) + s2 * (x1 - x3) + s3 * (x2 - x1)) / d;
+  const r2 = (x1 - cx) ** 2 + (y1 - cy) ** 2;
+  const r = Math.sqrt(r2);
+  const D = -2 * cx, E = -2 * cy, F = cx * cx + cy * cy - r2;
+  const sign = (v, t) => (v < 0 ? " - " : " + ") + (Math.abs(v) === 1 ? "" : numText(Math.abs(v))) + t;
+  const general = "x^2 + y^2" + (Math.abs(D) > 1e-12 ? sign(D, "x") : "") + (Math.abs(E) > 1e-12 ? sign(E, "y") : "")
+    + (Math.abs(F) > 1e-12 ? (F < 0 ? " - " : " + ") + numText(Math.abs(F)) : "") + " == 0";
+  return { symbol: "Center = {" + numText(cx) + ", " + numText(cy) + "}   Radius = " + numText(r)
+    + "\n(" + shifted("x", cx) + ")^2 + (" + shifted("y", cy) + ")^2 == " + numText(r2)
+    + "\n" + general };
+};
+commands.push("CircleThrough[{{2, 1}, {10, 1}, {2, -5}}]");
