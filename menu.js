@@ -1063,3 +1063,36 @@ insert = text => {
   const t = box();
   if (document.activeElement === t) updatePreview(t);
 };
+// matrix preview while the matrix is still half typed
+function closeForPreview(text) {
+  let depth = 0;
+  for (const c of text) {
+    if (c === "{") depth++;
+    else if (c === "}") depth--;
+  }
+  if (depth > 0) text += "}".repeat(depth);
+  return text.replace(/,\s*\}/g, "}");
+}
+
+updatePreview = t => {
+  const cell = t.closest(".cell");
+  if (!cell) return;
+  let html = "";
+  if (document.activeElement === t && /Integrate\[|Sqrt\[|[√²³]|\^|\{\s*\{/.test(t.value)) {
+    try { html = pretty(closeForPreview(t.value)).replace(matrixText, toTable); } catch (e) { html = ""; }
+  }
+  let pv = cell.querySelector(".pv");
+  if (!html) { if (pv) pv.remove(); return; }
+  if (!pv) {
+    pv = document.createElement("div");
+    pv.className = "pv";
+    cell.append(pv);
+  }
+  pv.innerHTML = html;
+};
+
+// the book writes L.H.L and R.H.L : accept them as names, and "= =" as ==
+const tokenizeBeforeLHL = tokenize;
+tokenize = src => tokenizeBeforeLHL(src
+  .replace(/\b([LR])[ \t]*\.[ \t]*H[ \t]*\.[ \t]*L\b/g, "$1HL")
+  .replace(/=[ \t]+=/g, "=="));
