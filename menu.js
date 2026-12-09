@@ -1768,4 +1768,4 @@ run = tokens => {
   plotPass(tokens);
   return runBeforePlot(tokens);
 };
-commands.push("Plot[Sin[x], {x, 0, 2 Pi}]", "Plot[
+commands.push("Plot[Sin[x], {x, 0, 2 Pi}]", "Plot[{Sin[x], Cos[x]}, {x, 0, 2 Pi}, PlotStyle -> {RGBColor[1, 0, 0], RGBColor[0, 0, 1]}]");
