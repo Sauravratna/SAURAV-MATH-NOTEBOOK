@@ -1637,3 +1637,135 @@ M.CircleThrough = pts => {
     + "\n" + general };
 };
 commands.push("CircleThrough[{{2, 1}, {10, 1}, {2, -5}}]");
+// Plot[{f1[x], f2[x]}, {x, 0, 2 Pi}, PlotStyle -> {RGBColor[1,0,0], ...}]  -> drawn graph
+const PLOT_COLORS = ["#5e81b5", "#e19c24", "#8fb032", "#eb6235", "#8778b3", "#c56e1a"];
+const COLOR_NAMES = { Red: "#e00000", Green: "#00a000", Blue: "#0000e0", Black: "#000000", Orange: "#ff8000", Purple: "#8000c0", Gray: "#808080", Brown: "#8b4513", Yellow: "#d4b800", Cyan: "#00b0c0", Magenta: "#d000d0", Pink: "#ff60a0" };
+const LOWER_NAMES = { sin: "Sin", cos: "Cos", tan: "Tan", cot: "Cot", sec: "Sec", csc: "Csc", exp: "Exp", log: "Log", sqrt: "Sqrt", abs: "Abs", sinh: "Sinh", cosh: "Cosh", tanh: "Tanh" };
+
+const showBeforePlot = show;
+show = v => (v && typeof v === "object" && v.svg) ? v.svg : showBeforePlot(v);
+
+const niceStep = range => {
+  const raw = range / 5, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
+};
+const tickList = (lo, hi) => {
+  const step = niceStep(hi - lo), out = [];
+  for (let k = Math.ceil(lo / step - 1e-9); k * step <= hi + step * 1e-9; k++) if (Math.abs(k) > 0) out.push(clean(+(k * step).toFixed(10)));
+  return out;
+};
+
+const colorOf = seg => {
+  const first = seg[0] ? seg[0].v : "";
+  if (first === "RGBColor") {
+    const args = splitArgs(seg.slice(2, seg.length - 1)).map(a => run(a.slice())[0]);
+    if (args.length < 3 || args.some(n => typeof n !== "number")) throw new Error("Use: RGBColor[r, g, b] with numbers from 0 to 1");
+    return "rgb(" + args.slice(0, 3).map(n => Math.round(255 * Math.min(1, Math.max(0, n)))).join(",") + ")";
+  }
+  return COLOR_NAMES[first] || null;
+};
+
+function drawPlot(curves, xa, xb, colors, userRange) {
+  const W = 420, H = 280, L = 40, R = 14, T = 12, B = 24;
+  const finite = curves.flatMap(c => c.filter(p => p.y !== null).map(p => p.y));
+  if (!finite.length) throw new Error("The function has no real values in this range");
+  let ya, yb;
+  if (userRange) [ya, yb] = userRange;
+  else {
+    const s = finite.slice().sort((a, b) => a - b);
+    const q = f => s[Math.min(s.length - 1, Math.floor(f * (s.length - 1)))];
+    ya = s[0]; yb = s[s.length - 1];
+    const lo = q(0.02), hi = q(0.98);
+    if (yb - ya > 10 * (hi - lo) + 1e-9) { const pad = (hi - lo) * 0.1; ya = lo - pad; yb = hi + pad; }
+    if (yb - ya < 1e-12) { ya -= 1; yb += 1; }
+    const pad = (yb - ya) * 0.03; ya -= pad; yb += pad;
+  }
+  const sx = x => L + (x - xa) / (xb - xa) * (W - L - R), sy = y => T + (yb - y) / (yb - ya) * (H - T - B);
+  const axisY = ya <= 0 && yb >= 0 ? sy(0) : H - B, axisX = xa <= 0 && xb >= 0 ? sx(0) : L;
+  const f = n => n.toFixed(1);
+  let g = '<line x1="' + L + '" y1="' + f(axisY) + '" x2="' + (W - R) + '" y2="' + f(axisY) + '" stroke="#000"/>'
+    + '<line x1="' + f(axisX) + '" y1="' + T + '" x2="' + f(axisX) + '" y2="' + (H - B) + '" stroke="#000"/>';
+  tickList(xa, xb).forEach(t => {
+    g += '<line x1="' + f(sx(t)) + '" y1="' + f(axisY - 3) + '" x2="' + f(sx(t)) + '" y2="' + f(axisY + 3) + '" stroke="#000"/>'
+      + '<text x="' + f(sx(t)) + '" y="' + f(axisY + 15) + '" font-size="11" text-anchor="middle">' + t + "</text>";
+  });
+  tickList(ya, yb).forEach(t => {
+    g += '<line x1="' + f(axisX - 3) + '" y1="' + f(sy(t)) + '" x2="' + f(axisX + 3) + '" y2="' + f(sy(t)) + '" stroke="#000"/>'
+      + '<text x="' + f(axisX - 6) + '" y="' + f(sy(t) + 4) + '" font-size="11" text-anchor="end">' + t + "</text>";
+  });
+  const jump = 0.5 * (yb - ya);
+  curves.forEach((pts, k) => {
+    let d = "", pen = false, prev = null;
+    pts.forEach(p => {
+      const ok = p.y !== null && p.y >= ya - (yb - ya) && p.y <= yb + (yb - ya);
+      if (!ok || (prev !== null && Math.abs(p.y - prev) > jump)) pen = false;
+      if (ok) { d += (pen ? "L" : "M") + f(sx(p.x)) + " " + f(Math.max(T, Math.min(H - B, sy(p.y)))) + " "; pen = true; }
+      prev = ok ? p.y : null;
+    });
+    g += '<path d="' + d + '" fill="none" stroke="' + colors[k % colors.length] + '" stroke-width="1.8" stroke-linejoin="round"/>';
+  });
+  return { svg: '<svg viewBox="0 0 ' + W + " " + H + '" style="width:100%;max-width:560px;height:auto;background:#fff;display:block;font-family:Arial,sans-serif">' + g + "</svg>" };
+}
+
+function plotPass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].v !== "Plot" || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    const j = closingBracket(tokens, i + 2);
+    const args = splitArgs(tokens.slice(i + 2, j));
+    if (args.length < 2) throw new Error("Use: Plot[f[x], {x, 0, 10}]");
+    const rangeSeg = args[1];
+    if (rangeSeg[0].v !== "{" || rangeSeg[rangeSeg.length - 1].v !== "}") throw new Error("Use a range like {x, 0, 10}");
+    const rp = splitArgs(rangeSeg.slice(1, -1));
+    if (rp.length !== 3 || rp[0].length !== 1) throw new Error("Use a range like {x, 0, 10}");
+    const name = rp[0][0].v;
+    const braceEnd = seg => { let d = 0; for (let n = 0; n < seg.length; n++) { if ("([{".includes(seg[n].v)) d++; else if (")]}".includes(seg[n].v) && --d === 0) return n; } return -1; };
+    const isList = args[0][0].v === "{" && braceEnd(args[0]) === args[0].length - 1;
+    const exprs = isList ? splitArgs(args[0].slice(1, -1)) : [args[0]];
+    const options = args.slice(2);
+    const id = "plotResult" + tableId++;
+    Object.defineProperty(vars, id, {
+      get: () => {
+        const xa = run(rp[1].slice())[0], xb = run(rp[2].slice())[0];
+        if (typeof xa !== "number" || typeof xb !== "number" || !(xb > xa)) throw new Error("The range needs two numbers, like {x, 0, 10}");
+        let colors = PLOT_COLORS, userRange = null;
+        options.forEach(o => {
+          const at = o.findIndex(t => t.v === "To");
+          if (at < 1) return;
+          const key = o[0].v, val = o.slice(at + 1);
+          if (key === "PlotStyle") {
+            const items = val[0] && val[0].v === "{" ? splitArgs(val.slice(1, -1)) : [val];
+            const found = items.map(colorOf).filter(Boolean);
+            if (found.length) colors = found;
+          } else if (key === "PlotRange" && val[0] && val[0].v === "{") {
+            const r = run(val.slice())[0];
+            if (Array.isArray(r) && r.length === 2 && r.every(n => typeof n === "number")) userRange = r;
+          }
+        });
+        const had = Object.hasOwn(vars, name), old = vars[name];
+        const N = 300, curves = exprs.map(() => []);
+        try {
+          for (let n = 0; n <= N; n++) {
+            const x = xa + (xb - xa) * n / N;
+            vars[name] = x;
+            exprs.forEach((e, k) => {
+              let y = null;
+              try { const r = run(e.map(t => ({ v: t.v, newLine: false })))[0]; if (typeof r === "number" && Number.isFinite(r)) y = r; } catch (err) { y = null; }
+              curves[k].push({ x, y });
+            });
+          }
+        } finally { if (had) vars[name] = old; else delete vars[name]; }
+        return drawPlot(curves, xa, xb, colors, userRange);
+      },
+      configurable: true
+    });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+}
+
+const runBeforePlot = run;
+run = tokens => {
+  tokens.forEach((t, k) => { if (LOWER_NAMES[t.v] && tokens[k + 1] && tokens[k + 1].v === "[") t.v = LOWER_NAMES[t.v]; });
+  plotPass(tokens);
+  return runBeforePlot(tokens);
+};
+commands.push("Plot[Sin[x], {x, 0, 2 Pi}]", "Plot[
