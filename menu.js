@@ -2042,3 +2042,138 @@ run = tokens => {
   return runBeforeSolve(tokens);
 };
 commands.push("Solve[x^2 - x - 1 == 0, x]", "N[Cos[15 Degree], 25]", "Print[\"Roots: \", roots]", "x /. roots[[2]]", "N[GoldenRatio, 25]");
+// Do, For, While loops, n++, n--, n += 1, Break[]
+let loopOutput = null;
+const LOOP_LIMIT = 1000000;
+const BREAK_SIGNAL = { loopBreak: true };
+M.Break = () => { throw BREAK_SIGNAL; };
+
+const printBeforeLoops = M.Print;
+M.Print = (...items) => {
+  const r = printBeforeLoops(...items);
+  if (loopOutput) { loopOutput.push(r.print); return null; }
+  return r;
+};
+
+const bodyCopy = seg => seg.map((t, k) => ({ v: t.v, newLine: k === 0 ? false : t.newLine }));
+const loopNumber = (seg, what) => {
+  const v = run(bodyCopy(seg))[0];
+  if (typeof v !== "number") throw new Error(what + " must be a number");
+  return v;
+};
+function runLoop(work) {
+  const outer = loopOutput === null;
+  if (outer) loopOutput = [];
+  let lines = [];
+  try {
+    try { work(); } catch (e) { if (e !== BREAK_SIGNAL) throw e; }
+  } finally {
+    lines = loopOutput;
+    if (outer) loopOutput = null;
+  }
+  return outer && lines.length ? { print: lines.join("<br>") } : null;
+}
+
+function iteratorOf(seg) {
+  if (!seg.length) throw new Error("Write the range, like {k, 1, 10}");
+  if (seg[0].v !== "{") return { name: null, from: 1, to: loopNumber(seg, "The number of repeats"), step: 1 };
+  const p = splitArgs(seg.slice(1, -1));
+  if (p.length === 1) return { name: null, from: 1, to: loopNumber(p[0], "The number of repeats"), step: 1 };
+  if (p[0].length !== 1 || !/^[A-Za-z]/.test(p[0][0].v)) throw new Error("Write the range like {k, 1, 10}");
+  const name = p[0][0].v;
+  if (p.length === 2) return { name, from: 1, to: loopNumber(p[1], "The last value"), step: 1 };
+  if (p.length > 4) throw new Error("Write the range like {k, 1, 10} or {k, 1, 10, 2}");
+  return { name, from: loopNumber(p[1], "The first value"), to: loopNumber(p[2], "The last value"), step: p.length === 4 ? loopNumber(p[3], "The step") : 1 };
+}
+
+function doLoop(body, iterSegs) {
+  const levels = iterSegs.map(iteratorOf);
+  let guard = 0;
+  const step = level => {
+    if (level === levels.length) { run(bodyCopy(body)); return; }
+    const { name, from, to, step: by } = levels[level];
+    if (by === 0) throw new Error("The step cannot be 0");
+    const count = Math.floor((to - from) / by + 1e-9) + 1;
+    const had = name !== null && Object.hasOwn(vars, name), old = name !== null ? vars[name] : undefined;
+    try {
+      for (let n = 0; n < count; n++) {
+        if (++guard > LOOP_LIMIT) throw new Error("The loop ran more than 1,000,000 times. Maybe it never stops?");
+        if (name !== null) vars[name] = clean(from + n * by);
+        step(level + 1);
+      }
+    } finally { if (name !== null) { if (had) vars[name] = old; else delete vars[name]; } }
+  };
+  return runLoop(() => step(0));
+}
+
+function loopPass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const name = tokens[i].v;
+    if (!["Do", "For", "While"].includes(name) || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    const j = closingBracket(tokens, i + 2);
+    const args = splitArgs(tokens.slice(i + 2, j));
+    let work;
+    if (name === "Do") {
+      if (args.length < 2) throw new Error("Use: Do[expression, {k, 1, 10}]");
+      work = () => doLoop(args[0], args.slice(1));
+    } else if (name === "For") {
+      if (args.length < 3 || args.length > 4) throw new Error("Use: For[start, test, increment, body]");
+      work = () => {
+        let guard = 0;
+        return runLoop(() => {
+          run(bodyCopy(args[0]));
+          while (truth(bodyCopy(args[1]))) {
+            if (++guard > LOOP_LIMIT) throw new Error("The loop ran more than 1,000,000 times. Maybe it never stops?");
+            if (args[3]) run(bodyCopy(args[3]));
+            run(bodyCopy(args[2]));
+          }
+        });
+      };
+    } else {
+      if (args.length < 1 || args.length > 2) throw new Error("Use: While[test, body]");
+      work = () => {
+        let guard = 0;
+        return runLoop(() => {
+          while (truth(bodyCopy(args[0]))) {
+            if (++guard > LOOP_LIMIT) throw new Error("The loop ran more than 1,000,000 times. Maybe it never stops?");
+            if (args[1]) run(bodyCopy(args[1]));
+          }
+        });
+      };
+    }
+    const id = "loopResult" + tableId++;
+    Object.defineProperty(vars, id, { get: work, configurable: true });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+}
+
+// n++  n--  n += 1  n -= 1  n *= 2  n /= 2
+function stepPass(tokens) {
+  const isEnd = t => !t || t.newLine || [",", ";", "]", ")", "}"].includes(t.v);
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (!/^[A-Za-z]/.test(tokens[i].v) || (tokens[i].v === "Eq")) continue;
+    const a = tokens[i + 1].v, b = tokens[i + 2].v, name = tokens[i].v, newLine = tokens[i].newLine;
+    if ((a === "+" || a === "-") && b === a && isEnd(tokens[i + 3])) {
+      tokens.splice(i, 3, { v: name, newLine }, { v: "=" }, { v: name }, { v: a }, { v: "1" });
+    } else if ("+-*/".includes(a) && a.length === 1 && b === "=") {
+      let depth = 0, e = i + 3;
+      for (; e < tokens.length; e++) {
+        const v = tokens[e].v;
+        if (depth === 0 && (v === ";" || v === "," || (tokens[e].newLine && e > i + 3))) break;
+        if ("([{".includes(v)) depth++;
+        if (")]}".includes(v)) { if (depth === 0) break; depth--; }
+      }
+      const rhs = tokens.slice(i + 3, e);
+      if (!rhs.length) throw new Error("Write a value after " + a + "=");
+      tokens.splice(i, e - i, { v: name, newLine }, { v: "=" }, { v: name }, { v: a }, { v: "(" }, ...rhs, { v: ")" });
+    }
+  }
+}
+
+const runBeforeLoops = run;
+run = tokens => {
+  stepPass(tokens);
+  loopPass(tokens);
+  return runBeforeLoops(tokens);
+};
+commands.push("Do[fact = fact*k, {k, n}]", "For[fact = 1; n = 1, n <= 15, n++, fact = n*fact]", "While[n > 0, fact = fact*n; n--]");
