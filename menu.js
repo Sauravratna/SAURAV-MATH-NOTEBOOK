@@ -1769,3 +1769,276 @@ run = tokens => {
   return runBeforePlot(tokens);
 };
 commands.push("Plot[Sin[x], {x, 0, 2 Pi}]", "Plot[{Sin[x], Cos[x]}, {x, 0, 2 Pi}, PlotStyle -> {RGBColor[1, 0, 0], RGBColor[0, 0, 1]}]");
+// Question 1: Solve (up to x^2, exact roots), GoldenRatio, Cos[15 Degree], N[x, 25], Print, x /. rule, Simplify
+const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
+const exactObj = (terms, display) => ({ exact: { terms, display } });
+const exactDouble = e => e.terms.reduce((s, [p, q, n]) => s + p / q * Math.sqrt(n), 0);
+const copyTokens = seg => seg.map(t => ({ v: t.v, newLine: false }));
+
+if (!Object.hasOwn(vars, "Degree")) Object.defineProperty(vars, "Degree", { value: Math.PI / 180 });
+Object.defineProperty(vars, "GoldenRatio", { value: exactObj([[1, 2, 1], [1, 2, 5]], "GoldenRatio") });
+
+// ---- showing ----
+const showBeforeExact = show;
+show = v => {
+  if (v && typeof v === "object") {
+    if (v.exact) return v.exact.display;
+    if (v.rule) return v.rule.name + " -&gt; " + show(v.rule.value);
+    if (typeof v.print === "string") return "\u0001" + v.print;
+  }
+  return showBeforeExact(v);
+};
+const addOutputBeforePrint = addOutput;
+addOutput = (after, label, html) => html.startsWith("\u0001") ? addOutputBeforePrint(after, "", html.slice(1)) : addOutputBeforePrint(after, label, html);
+
+M.Print = (...items) => ({ print: items.map(v => show(v)).join("") });
+M.ClearAll = () => null;
+M.Clear = () => null;
+M.Remove = () => null;
+
+// ---- exact roots ----
+const squareFree = D => {
+  let f = 1, n = D;
+  for (let k = 2; k * k <= n; k++) while (n % (k * k) === 0) { n /= k * k; f *= k; }
+  return [f, n];
+};
+const surdText = (p, q, n, d) => {
+  const body = Math.abs(q) === 1 ? "Sqrt[" + n + "]" : Math.abs(q) + " Sqrt[" + n + "]";
+  if (p === 0) {
+    const t = d > 1 ? body + "/" + d : body;
+    return q < 0 ? (d > 1 ? "-(" + t + ")" : "-" + t) : t;
+  }
+  const top = p + (q < 0 ? " - " : " + ") + body;
+  return d > 1 ? "(" + top + ")/" + d : top;
+};
+const rootValue = (p, q, n, d) => {
+  const g = gcd(gcd(p, q), d) || 1;
+  p /= g; q /= g; d /= g;
+  if (d < 0) { p = -p; q = -q; d = -d; }
+  const terms = p === 0 ? [[q, d, n]] : [[p, d, 1], [q, d, n]];
+  return exactObj(terms, surdText(p, q, n, d));
+};
+const ratNumber = (p, q) => p / q;
+
+function solveEquation(eq, name) {
+  const had = Object.hasOwn(vars, name), old = vars[name];
+  const f = t => {
+    vars[name] = t;
+    const l = run(copyTokens(eq[0]))[0], r = run(copyTokens(eq[1]))[0];
+    if (typeof l !== "number" || typeof r !== "number") throw new Error("Solve needs an equation with numbers and " + name + " only");
+    return l - r;
+  };
+  let a, b, c;
+  try {
+    const f0 = f(0), f1 = f(1), f2 = f(2);
+    a = (f2 - 2 * f1 + f0) / 2; b = f1 - f0 - a; c = f0;
+    for (const t of [-1, 3, 5]) {
+      const got = f(t), want = a * t * t + b * t + c;
+      if (Math.abs(got - want) > 1e-7 * (1 + Math.abs(got))) throw new Error("Solve works for equations up to " + name + "^2 for now");
+    }
+  } finally { if (had) vars[name] = old; else delete vars[name]; }
+  let k = 0;
+  for (let m = 1; m <= 1000 && !k; m++) if ([a, b, c].every(v => Math.abs(v * m - Math.round(v * m)) < 1e-7)) k = m;
+  if (!k) throw new Error("Use whole numbers or simple fractions as coefficients");
+  [a, b, c] = [a, b, c].map(v => Math.round(v * k));
+  const rule = value => [{ rule: { name, value } }];
+  if (a === 0) {
+    if (b === 0) throw new Error(c === 0 ? "Every value of " + name + " is a solution" : "There is no solution");
+    return [rule(ratNumber(-c, b))];
+  }
+  const D = b * b - 4 * a * c;
+  if (D < 0) throw new Error("The roots are complex numbers; this site gives only real roots for now");
+  const s = Math.round(Math.sqrt(D));
+  if (s * s === D) {
+    const r1 = ratNumber(-b - s, 2 * a), r2 = ratNumber(-b + s, 2 * a);
+    return (r1 === r2 ? [r1] : [Math.min(r1, r2), Math.max(r1, r2)]).map(rule);
+  }
+  const [fq, n] = squareFree(D);
+  const roots = [rootValue(-b, -fq, n, 2 * a), rootValue(-b, fq, n, 2 * a)];
+  roots.sort((u, v) => exactDouble(u.exact) - exactDouble(v.exact));
+  return roots.map(rule);
+}
+
+// ---- N[x, digits] with many digits ----
+const bigSqrt = n => {
+  if (n < 2n) return n;
+  let x = 1n << BigInt((n.toString(2).length + 1) >> 1);
+  for (;;) { const y = (x + n / x) >> 1n; if (y >= x) return x; x = y; }
+};
+function manyDigits(e, digits) {
+  const approx = exactDouble(e);
+  if (approx === 0) return "0";
+  const mag = Math.floor(Math.log10(Math.abs(approx)));
+  const P = digits + 25 + Math.max(0, -mag);
+  const scale = 10n ** BigInt(P);
+  let total = 0n;
+  e.terms.forEach(([p, q, n]) => {
+    const root = n === 1 ? scale : bigSqrt(BigInt(n) * scale * scale);
+    total += BigInt(p) * root / BigInt(q);
+  });
+  const negative = total < 0n;
+  if (negative) total = -total;
+  const e10 = total.toString().length - 1 - P;
+  const decimals = Math.max(0, digits - 1 - e10);
+  const drop = BigInt(P - decimals);
+  const half = 5n * 10n ** (drop - 1n);
+  let r = ((total + half) / 10n ** drop).toString().padStart(decimals + 1, "0");
+  if (decimals > 0) r = r.slice(0, r.length - decimals) + "." + r.slice(r.length - decimals);
+  return (negative ? "-" : "") + r;
+}
+const nBeforeExact = M.N;
+M.N = (v, digits) => {
+  if (v && v.exact) {
+    if (digits === undefined) return { symbol: String(Number(exactDouble(v.exact).toPrecision(6))) };
+    if (!Number.isInteger(digits) || digits < 1 || digits > 500) throw new Error("Use N[value, 25] with a whole number from 1 to 500");
+    return { symbol: manyDigits(v.exact, digits) };
+  }
+  return nBeforeExact(v);
+};
+
+// ---- equality with exact values ----
+const equalBeforeExact = equalValue;
+equalValue = parts => {
+  const values = parts.map(p => {
+    if (!p.length) throw new Error("A value is missing next to ==");
+    return run(copyTokens(p))[0];
+  });
+  if (!values.some(v => v && v.exact)) return equalBeforeExact(parts);
+  const asNumber = v => v && v.exact ? exactDouble(v.exact) : v;
+  const first = asNumber(values[0]);
+  const same = values.every(v => {
+    const x = asNumber(v);
+    return typeof x === "number" && typeof first === "number" && Math.abs(x - first) <= 1e-12 * (1 + Math.abs(first));
+  });
+  return { symbol: same ? "True" : "False" };
+};
+
+// ---- exact Sin, Cos, Tan of multiples of 15 degrees ----
+const COS_TABLE = {
+  0: 1, 15: exactObj([[1, 4, 6], [1, 4, 2]], "(1 + Sqrt[3])/(2 Sqrt[2])"), 30: exactObj([[1, 2, 3]], "Sqrt[3]/2"),
+  45: exactObj([[1, 2, 2]], "1/Sqrt[2]"), 60: 0.5, 75: exactObj([[1, 4, 6], [-1, 4, 2]], "(-1 + Sqrt[3])/(2 Sqrt[2])"), 90: 0
+};
+const TAN_TABLE = {
+  0: 0, 15: exactObj([[2, 1, 1], [-1, 1, 3]], "2 - Sqrt[3]"), 30: exactObj([[1, 3, 3]], "1/Sqrt[3]"),
+  45: 1, 60: exactObj([[1, 1, 3]], "Sqrt[3]"), 75: exactObj([[2, 1, 1], [1, 1, 3]], "2 + Sqrt[3]")
+};
+const negate = v => typeof v === "number" ? (v === 0 ? 0 : -v)
+  : exactObj(v.exact.terms.map(([p, q, n]) => [-p, q, n]), "-(" + v.exact.display + ")");
+const cosDeg = a => {
+  a = ((a % 360) + 360) % 360;
+  if (a <= 90) return COS_TABLE[a];
+  if (a <= 180) return negate(cosDeg(180 - a));
+  if (a <= 270) return negate(cosDeg(a - 180));
+  return cosDeg(360 - a);
+};
+const tanDeg = a => {
+  a = ((a % 180) + 180) % 180;
+  if (a === 90) throw new Error("Tan[90 Degree] is infinite");
+  return a > 90 ? negate(tanDeg(180 - a)) : TAN_TABLE[a];
+};
+function degreePass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const fn = tokens[i].v;
+    if (!["Sin", "Cos", "Tan"].includes(fn) || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    const j = closingBracket(tokens, i + 2);
+    let inner = tokens.slice(i + 2, j).map(t => t.v), sign = 1;
+    if (inner[0] === "-") { sign = -1; inner = inner.slice(1); }
+    if (inner.length === 3 && inner[1] === "*") inner.splice(1, 1);
+    if (inner.length !== 2 || !/^\d+$/.test(inner[0]) || inner[1] !== "Degree") continue;
+    const angle = sign * Number(inner[0]);
+    if (angle % 15 !== 0) continue;
+    const value = fn === "Cos" ? cosDeg(angle) : fn === "Sin" ? cosDeg(angle - 90) : tanDeg(angle);
+    const id = "degreeResult" + tableId++;
+    Object.defineProperty(vars, id, { get: () => value, configurable: true });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+}
+
+// ---- Solve[...], Simplify[...], x /. rule, Print[...]; ----
+function solvePass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].v !== "Solve" || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    const j = closingBracket(tokens, i + 2);
+    const args = splitArgs(tokens.slice(i + 2, j));
+    if (args.length !== 2) throw new Error("Use: Solve[x^2 - x - 1 == 0, x]");
+    const eq = splitTop(args[0], "Eq");
+    if (eq.length !== 2) throw new Error("Write the equation with ==, like Solve[x^2 - x - 1 == 0, x]");
+    let unknown = args[1];
+    if (unknown[0] && unknown[0].v === "{") unknown = unknown.slice(1, -1);
+    if (unknown.length !== 1 || !/^[A-Za-z]/.test(unknown[0].v)) throw new Error("Solve one unknown at a time: Solve[equation, x]");
+    const id = "solveResult" + tableId++, name = unknown[0].v;
+    Object.defineProperty(vars, id, { get: () => solveEquation(eq, name), configurable: true });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+}
+function simplifyPass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (!["Simplify", "FullSimplify"].includes(tokens[i].v) || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    const j = closingBracket(tokens, i + 2);
+    const inner = tokens.slice(i + 2, j);
+    const id = "simplifyResult" + tableId++;
+    const parts = splitTop(inner, "Eq");
+    Object.defineProperty(vars, id, {
+      get: () => parts.length > 1 ? equalValue(parts) : run(copyTokens(inner))[0],
+      configurable: true
+    });
+    tokens.splice(i, j - i + 1, { v: id, newLine: tokens[i].newLine });
+  }
+}
+function replaceAllPass(tokens) {
+  for (let i = 1; i < tokens.length; i++) {
+    if (tokens[i].v !== "ReplaceAll") continue;
+    const left = tokens[i - 1];
+    if (!/^[A-Za-z]/.test(left.v)) throw new Error("Use: x /. rule  (a name on the left of /.)");
+    let depth = 0, e = i + 1;
+    for (; e < tokens.length; e++) {
+      const v = tokens[e].v;
+      if (depth === 0 && (v === ";" || v === "," || (tokens[e].newLine && e > i + 1))) break;
+      if ("([{".includes(v)) depth++;
+      if (")]}".includes(v)) { if (depth === 0) break; depth--; }
+    }
+    const right = tokens.slice(i + 1, e);
+    if (!right.length) throw new Error("Write the rule after /.");
+    const id = "replaceResult" + tableId++, name = left.v;
+    Object.defineProperty(vars, id, {
+      get: () => {
+        const found = [].concat(run(copyTokens(right))[0]).flat(5).find(r => r && r.rule && r.rule.name === name);
+        return found ? found.rule.value : { symbol: name };
+      },
+      configurable: true
+    });
+    tokens.splice(i - 1, e - i + 1, { v: id, newLine: left.newLine });
+    i = i - 1;
+  }
+}
+function printPass(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].v !== "Print" || !tokens[i + 1] || tokens[i + 1].v !== "[") continue;
+    const j = closingBracket(tokens, i + 2);
+    if (tokens[j + 1] && tokens[j + 1].v === ";") tokens.splice(j + 1, 1);
+  }
+}
+
+// ---- "text" strings and /. in the typed text ----
+let stringCount = 0;
+const tokenizeBeforeStrings = tokenize;
+tokenize = src => {
+  src = src.replace(/"([^"\n]*)"/g, (all, text) => {
+    const id = "textPiece" + stringCount++;
+    vars[id] = { symbol: text.replace(/&/g, "&amp;").replace(/</g, "&lt;") };
+    return " " + id + " ";
+  });
+  src = src.replace(/\/\.(?=\s*[A-Za-z{(])/g, " ReplaceAll ");
+  return tokenizeBeforeStrings(src);
+};
+
+const runBeforeSolve = run;
+run = tokens => {
+  replaceAllPass(tokens);
+  solvePass(tokens);
+  simplifyPass(tokens);
+  degreePass(tokens);
+  printPass(tokens);
+  return runBeforeSolve(tokens);
+};
+commands.push("Solve[x^2 - x - 1 == 0, x]", "N[Cos[15 Degree], 25]", "Print[\"Roots: \", roots]", "x /. roots[[2]]", "N[GoldenRatio, 25]");
